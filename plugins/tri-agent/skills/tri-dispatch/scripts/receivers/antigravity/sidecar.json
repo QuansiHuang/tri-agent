@@ -1,0 +1,9 @@
+{
+  "display_name": "Tri-Agent 桌面接单",
+  "description": "仅接受当前用户 Tri-Agent 队列中明确授权的会话任务，不创建新会话。",
+  "command": "C:\\Program Files\\nodejs\\node.exe",
+  "args": [
+    "sidecar.mjs"
+  ],
+  "restart_policy": "on-failure"
+}

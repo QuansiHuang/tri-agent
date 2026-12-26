@@ -1,0 +1,11 @@
+# Local workloads and generated files
+.tri-agent/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.log
+*.zip
+Thumbs.db
+.DS_Store

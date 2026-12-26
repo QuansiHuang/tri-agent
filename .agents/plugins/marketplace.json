@@ -1,0 +1,20 @@
+{
+  "name": "tri-agent-community",
+  "interface": {
+    "displayName": "Tri-Agent Community"
+  },
+  "plugins": [
+    {
+      "name": "tri-agent",
+      "source": {
+        "source": "local",
+        "path": "./plugins/tri-agent"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

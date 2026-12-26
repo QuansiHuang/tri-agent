@@ -1,0 +1,26 @@
+{
+  "name": "tri-agent",
+  "version": "3.1.2",
+  "description": "按目标逐轮派发、复核和验收。保留桌面项目绑定、截图选择和独立任务派发。",
+  "skills": "./skills/",
+  "keywords": [
+    "antigravity",
+    "deepseek-harness",
+    "windows",
+    "三方协作"
+  ],
+  "interface": {
+    "displayName": "Tri-Agent 3.1.2 桌面协作",
+    "shortDescription": "DeepSeek 实现，Antigravity 复核，Codex 验收并派发下一轮修复。",
+    "longDescription": "Codex 在当前任务中制定可验证的目标，按顺序调度两个桌面智能体，独立验证并记录每轮问题与决定。可按流程编号恢复。两个桌面接收器需已就绪。",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "按这个目标执行，先实现再独立复核，未达标就继续修正。",
+      "查看上次流程的验收证据并继续。"
+    ]
+  }
+}

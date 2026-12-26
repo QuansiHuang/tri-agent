@@ -2,7 +2,12 @@ name: Windows desktop protocol and training
 on:
   push:
     branches: [research-workflow]
-    paths: ['cloud/windows_ci.py', 'cloud/train_fixture.py', '.github/workflows/windows-test.yml']
+    paths:
+      - 'cloud/windows_ci.py'
+      - 'cloud/train_fixture.py'
+      - 'plugins/tri-agent/skills/tri-research/**'
+      - 'plugins/tri-agent/skills/tri-dispatch/**'
+      - '.github/workflows/windows-test.yml'
 permissions:
   contents: read
 jobs:

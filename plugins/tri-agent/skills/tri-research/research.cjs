@@ -8,7 +8,7 @@ const workflow=require('./workflow.cjs');
 const root=fs.realpathSync('.');
 const [command,id,arg]=process.argv.slice(2);
 const python=process.env.TRI_PYTHON||'python';
-const auto=path.resolve(__dirname,'../../tri-dispatch/scripts/autodispatch.py');
+const auto=path.resolve(__dirname,'../tri-dispatch/scripts/autodispatch.py');
 const parse=file=>JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
 const encode=x=>JSON.stringify(x,null,2)+'\n';
 const digest=x=>crypto.createHash('sha256').update(x).digest('hex');
@@ -43,6 +43,7 @@ function newRound(name){
 }
 function runAuto(args) {
   check(process.platform==='win32','桌面通道仅支持 Windows');
+  check(fs.existsSync(auto)&&fs.statSync(auto).isFile(),'找不到桌面派发脚本 '+auto);
   const result=spawnSync(python,['-I','-B','-X','utf8',auto,...args],
     {encoding:'utf8',windowsHide:true,shell:false,timeout:60000});
   if(result.error)throw result.error;

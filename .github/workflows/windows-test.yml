@@ -1,0 +1,22 @@
+name: Windows desktop protocol and training
+on:
+  push:
+    branches: [research-workflow]
+    paths: ['cloud/windows_ci.py', 'cloud/train_fixture.py', '.github/workflows/windows-test.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Original desktop protocol regression
+        run: python -I -B -X utf8 tests/test_cycle.py
+      - name: Real receiver code with isolated host doubles
+        run: python -I -B -X utf8 tests/test_receivers.py
+      - name: Windows queue, CLI, CPU training and frozen evaluation
+        if: always() && !cancelled()
+        run: python -I -B -X utf8 cloud/windows_ci.py

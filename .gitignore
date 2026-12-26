@@ -9,3 +9,4 @@ __pycache__/
 *.zip
 Thumbs.db
 .DS_Store
+research_runs/

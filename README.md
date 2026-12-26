@@ -1,3 +1,27 @@
+# Tri-Agent 科研工作流 · 预览版
+
+**Gemini 规划创新，DeepSeek 实施，Codex 审核。** 本分支为原版桌面插件新增 `$tri-agent:tri-research`。保留通用协作的 `tri-dispatch`。
+
+| 责任方 | 交付与决策 |
+| --- | --- |
+| Gemini（Antigravity 会话） | 对比创新路线，提出可证伪假设、任务划分、基线与消融计划 |
+| DeepSeek Harness | 实现训练器和配置，按审查意见修订，依据台账起草正文与主张索引 |
+| 主 Codex | 审核并冻结方案，检查代码，逐项启动获准训练，复核独立汇总、五种子统计和论文证据 |
+
+**阶段顺序**　方案 → 实现 → 单种子完整方法 → 配对消融 → 五种子正式比较 → 论文审核。未达标可回到规划并保留旧版本。
+
+[科研模式指南](plugins/tri-agent/skills/tri-research/GUIDE.md) · [实验协议示例](plugins/tri-agent/skills/tri-research/protocol.example.json) · [简报模板](plugins/tri-agent/skills/tri-research/brief.example.md)
+
+```sh
+git clone -b research-workflow https://github.com/QuansiHuang/tri-agent.git
+cd tri-agent
+node plugins/tri-agent/skills/tri-research/test.cjs
+```
+
+测试使用生成数据和模拟接收器，不需要登录、GPU 或外部服务。Windows 上的真实接单、训练和正式论文结果需单独验证。训练由主会话在审查授权后调用本地入口，独立评价只导入获准的汇总。没有自动投稿功能。原版安装步骤中的下载链接指向上游，使用科研模式应保留本分支的代码。
+
+## 上游通用桌面模式与安装说明
+
 ![Tri-Agent 桌面协作，三个相连的按键代表调度、实现与复核](docs/images/tri-agent.webp)
 
 [English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)

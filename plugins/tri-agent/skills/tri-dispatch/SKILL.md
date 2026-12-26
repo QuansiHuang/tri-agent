@@ -1,6 +1,6 @@
 ---
 name: tri-dispatch
-description: 用户指定三方协作、按目标反复修改或继续 Tri-Agent 工作时使用。Codex 定目标并验收，DeepSeek Harness 实现，Antigravity 独立复核，未达标由 Codex 生成下一轮提示词。普通多智能体请求沿用原有机制。
+description: 用户指定三方协作、按目标反复修改或继续 Tri-Agent 工作时使用。Codex 定目标并验收，DeepSeek Harness 实现，Antigravity 独立复核，未达标由 Codex 生成下一轮提示词。科研论文与实验规划优先使用 tri-research，普通多智能体请求沿用原有机制。
 ---
 
 # Tri-Agent 3.1.2 桌面协作

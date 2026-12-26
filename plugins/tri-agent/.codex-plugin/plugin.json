@@ -1,7 +1,7 @@
 {
   "name": "tri-agent",
-  "version": "3.1.2",
-  "description": "按目标逐轮派发、复核和验收。保留桌面项目绑定、截图选择和独立任务派发。",
+  "version": "3.2.0-beta.1",
+  "description": "科研工作流与原版三方桌面协作。",
   "skills": "./skills/",
   "keywords": [
     "antigravity",
@@ -10,15 +10,16 @@
     "三方协作"
   ],
   "interface": {
-    "displayName": "Tri-Agent 3.1.2 桌面协作",
-    "shortDescription": "DeepSeek 实现，Antigravity 复核，Codex 验收并派发下一轮修复。",
-    "longDescription": "Codex 在当前任务中制定可验证的目标，按顺序调度两个桌面智能体，独立验证并记录每轮问题与决定。可按流程编号恢复。两个桌面接收器需已就绪。",
+    "displayName": "Tri-Agent 科研协作预览版",
+    "shortDescription": "Gemini 规划，DeepSeek 实施，Codex 审核。",
+    "longDescription": "科研模式支持创新假设、实验设置、训练审查、配对消融、五种子台账与论文审查。保留原版通用模式。",
     "category": "Developer Tools",
     "capabilities": [
       "Read",
       "Write"
     ],
     "defaultPrompt": [
+      "用 $tri-agent:tri-research 先核对科研目标和实验权限，生成规划简报。",
       "按这个目标执行，先实现再独立复核，未达标就继续修正。",
       "查看上次流程的验收证据并继续。"
     ]

@@ -1,0 +1,30 @@
+{
+  "split": "demo-split-v1",
+  "tasks": [
+    "source_a_to_b",
+    "source_b_to_a"
+  ],
+  "stageMetric": "Source validation accuracy (%)",
+  "metric": "Frozen TEST accuracy (%)",
+  "target": 85,
+  "stageTarget": 80,
+  "basis": "Synthetic demonstration only. Replace with evidence from comparable projects.",
+  "gpu": "cpu",
+  "budget": "20 epochs per model, one process",
+  "strictDG": true,
+  "seed": 17,
+  "seeds": [
+    17,
+    23,
+    31,
+    41,
+    53
+  ],
+  "modules": [
+    "feature"
+  ],
+  "baselines": [
+    "linear"
+  ],
+  "aggregation": "Unweighted mean of the two task accuracies."
+}

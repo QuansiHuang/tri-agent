@@ -2,7 +2,8 @@
 // Independent scorer takes a frozen checkpoint, never exposes individual rows.
 const {rng,sample,predict}=require('./fit.cjs');
 module.exports=function evaluate(ckpt){
-  if(ckpt.seed!==17||ckpt.selectedOn!=='VAL'||ckpt.split!=='synthetic-v1')throw Error('checkpoint mismatch');
+  if(!Number.isSafeInteger(ckpt.seed)||ckpt.seed<0||ckpt.seed>=2**32||
+      ckpt.selectedOn!=='VAL'||ckpt.split!=='synthetic-v1')throw Error('checkpoint mismatch');
   const before=JSON.stringify(ckpt);
   Object.freeze(ckpt.model.weights);
   Object.freeze(ckpt.model);

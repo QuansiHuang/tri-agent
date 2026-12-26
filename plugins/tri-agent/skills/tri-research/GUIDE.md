@@ -12,6 +12,35 @@ node plugins/tri-agent/skills/tri-research/test.cjs
 
 测试用内存文件系统、模拟会话回执和生成数据，实际拟合一个极小线性模型。包括一次规划返工、一次模拟失败重试、1 次完整方法、1 次消融及 3 组各 5 次正式拟合。模拟的模块批准仅测试流程。数字不能用于论文。桌面、GPU 和真实独立计分不在这项测试内。
 
+云端接力另执行：
+
+```sh
+node plugins/tri-agent/skills/tri-research/session-relay.test.cjs
+node cloud/research_acceptance.cjs research-acceptance-output
+```
+
+第二条命令只用公开生成数据和 CPU：固定 TRAIN/VAL/TEST 随机流，先完整法单种子，再同种子消融；模块通过预登记门槛后，才执行完整法、消融和固定基线各 5 个独立初始化种子。每个正式检查点在 VAL 选模并冻结，独立计分器只在最后读取 TEST。训练目录会保留 15 个正式检查点、台账 `ledger.json`、汇总表 `results.csv`、无论文主张的 `main.json` 和验收回执 `receipt.json`。全部产物仅作程序验收。
+
+## 云端官方会话接力（跨平台）
+
+云电脑不能使用桌面接收器时，可导出固定信封给已经获授权的官方网页或官方 CLI。先用 `show` 核对阶段。请求不会自动附上简报正文，需另行提供获准的公开材料。
+
+```sh
+node plugins/tri-agent/skills/tri-research/research.cjs relay-export bearing
+node plugins/tri-agent/skills/tri-research/research.cjs relay-status bearing
+```
+
+导出结果及 `.tri-agent/research/bearing/relay/<relayId>/request.json` 含一次性挑战码、角色、阶段、当前状态摘要 SHA-256 和严格回复字段。恢复时再次运行 `relay-export` 会返回原请求和原挑战码，不会静默生成第二份任务。状态版本变化后生成新的 relayId。把请求交给官方会话时不得包含登录材料、密钥、私有数据或测试样本；只能使用获准的公开简报。
+
+请只把 `replyTemplate` 对象作为回复格式，保留其中所有绑定字段，将非空的回答写入 `payload.text`，把这个对象保存为项目内的 `reply.json`。文件上限 128 KiB。官方网页复制回来的结构化 JSON 仍属于**手动导入**。
+
+```sh
+node plugins/tri-agent/skills/tri-research/research.cjs relay-import bearing reply.json
+node plugins/tri-agent/skills/tri-research/research.cjs relay-status bearing
+```
+
+导入器会校验 schema、relayId、角色、阶段、挑战码、上游摘要、大小与嵌套深度，并拒绝同一任务再次提交或跨版本导入。它只保存数据，不执行 `payload` 中的任何文字或命令。所有手动导入固定写为 `blocked_unverified`、`verified:false`、`deploymentAllowed:false`；不会修改研究状态、批准训练、批准写作或放行部署。只有仓库既有的受控接收器回执及主 Codex 的独立 `decide` 审核才能推进流程。当前版本没有可把网页复制内容变成“已验证模型身份”的机制，缺少正式连接器或可运行官方 CLI 时必须报告缺口。
+
 ## 项目准备
 
 只有用户允许在目标机部署之后才执行此节。沿用[原版安装和接收器说明](../../../../README.md#安装)，安装时须使用本分支。两端同一个专用工作目录，分别创建 Gemini 规划会话和 DeepSeek 实施会话，复核标题、ID 和目录。遵循 [绑定说明](../tri-dispatch/SKILL.md#选择会话和任务) 用 desktop.py --select 和 --project 记录绑定。检查宿主版本与接收器要求。会话标题需唯一。项目目录的 .gitignore 加入 .tri-agent/ 和 research_runs/。

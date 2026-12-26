@@ -23,9 +23,13 @@ jobs:
           persist-credentials: false
       - name: Offline coordinator regression
         run: node plugins/tri-agent/skills/tri-research/test.cjs
+      - name: Durable session relay regression
+        run: node plugins/tri-agent/skills/tri-research/session-relay.test.cjs
       - name: Keyless three-process loopback protocol
         run: node cloud/loopback_integration.cjs
       - name: CPU training on generated inputs
         run: node cloud/run.cjs train fixed
       - name: Independent scoring of frozen checkpoint
         run: node cloud/run.cjs score fixed
+      - name: Full synthetic research acceptance
+        run: node cloud/research_acceptance.cjs research-acceptance-output

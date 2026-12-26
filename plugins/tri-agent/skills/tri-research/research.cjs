@@ -5,6 +5,7 @@ const fs=require('node:fs'), path=require('node:path'), crypto=require('node:cry
 const {spawnSync}=require('node:child_process');
 const {check,init}=require('./engine.cjs');
 const workflow=require('./workflow.cjs');
+const relay=require('./session-relay.cjs');
 const root=fs.realpathSync('.');
 const [command,id,arg]=process.argv.slice(2);
 const python=process.env.TRI_PYTHON||'python';
@@ -64,7 +65,7 @@ function train(folder,q) {
 }
 function main(){
   if(command==='help'||!command){
-    console.log('node research.cjs init ID brief.md | show ID | send ID PROJECT | poll ID | decide ID decision.json | run ID REQUEST_ID | collect ID');
+    console.log('node research.cjs init ID brief.md | show ID | send ID PROJECT | poll ID | decide ID decision.json | run ID REQUEST_ID | collect ID | relay-export ID | relay-import ID REPLY.json | relay-status ID [RELAY_ID]');
     return;
   }
   init(id,'check');
@@ -109,7 +110,13 @@ function main(){
     }else{
       s=parse(safe(name));
       check(s.id===id,'项目编号不符');
-      if(command==='send'){
+      if(['relay-export','relay-import','relay-status'].includes(command)){
+        const box=relay.service({...wf.inspect(s),stateDigest:digest(JSON.stringify(s))},safe);
+        const result=command==='relay-export'?box.exportRequest():
+          command==='relay-import'?box.importReply(safe(arg)):box.status(arg);
+        console.log(encode(result));
+        return;
+      }else if(command==='send'){
         check(!fs.existsSync(safe(store+'sending.json')),'上次投递状态未知，先核查记录');
         s=wf.dispatch(s,arg);
       }else if(command==='poll')s=wf.receive(s);
@@ -118,7 +125,7 @@ function main(){
       else if(command==='collect')s=wf.collect(s);
       else check(command==='show','未知命令，使用 help');
     }
-    if(command!=='show')save(s);
+    if(!['show','relay-export','relay-import','relay-status'].includes(command))save(s);
     if(command==='send')fs.unlinkSync(safe(store+'sending.json'));
     console.log(encode(wf.inspect(s)));
   }finally{if(command!=='show')fs.unlinkSync(lock);}

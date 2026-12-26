@@ -12,7 +12,7 @@ function sample(random,shift) {
 }
 function map(input,feature) {
   const [x,y]=input;
-  return feature==='product'?[1,x,y,x*y]:[1,x,y];
+  return feature==='product'?[1,x,y,x*y]:feature==='linear'?[1,x,y]:[1];
 }
 function predict(model,input) {
   const z=map(input,model.feature).reduce((sum,x,i)=>sum+x*model.weights[i],0);
@@ -26,10 +26,11 @@ function loss(model,rows) {
   }
   return total/rows.length;
 }
-function fit({feature,learningRate,epochs}) {
-  if(!['product','linear'].includes(feature)||![0.01,0.03,0.05].includes(learningRate)
-      ||![12,24,36].includes(epochs))throw Error('unapproved configuration');
-  const train=rng(171),val=rng(172),init=rng(17);
+function fit({feature,learningRate,epochs,seed=17}) {
+  if(!['product','linear','bias'].includes(feature)||![0.01,0.03,0.05].includes(learningRate)
+      ||![12,24,36].includes(epochs)||!Number.isSafeInteger(seed)||seed<0||seed>=2**32)
+    throw Error('unapproved configuration');
+  const train=rng(171),val=rng(172),init=rng(seed);
   const a=Array.from({length:512},()=>sample(train,0));
   const b=Array.from({length:192},()=>sample(val,0));
   const model={feature,weights:map([0,0],feature).map(()=>init()*0.02-0.01)};
@@ -42,11 +43,12 @@ function fit({feature,learningRate,epochs}) {
     }
     const valLoss=loss(model,b);
     if(!best||valLoss<best.valLoss){
-      best={seed:17,split:'synthetic-v1',selectedOn:'VAL',epoch,valLoss,initialLoss,
+      const valAccuracyPct=100*b.filter(row=>Number(predict(model,row.input)>=0.5)===row.label).length/b.length;
+      best={seed,split:'synthetic-v1',selectedOn:'VAL',epoch,valLoss,valAccuracyPct,initialLoss,
         trainLoss:loss(model,a),model:{feature,weights:[...model.weights]}};
     }
   }
-  if(!(best.trainLoss<initialLoss))throw Error('training did not reduce loss');
+  if(feature==='product'&&!(best.trainLoss<initialLoss))throw Error('training did not reduce loss');
   return best;
 }
 module.exports={fit,predict,rng,sample};

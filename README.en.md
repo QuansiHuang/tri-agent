@@ -1,15 +1,19 @@
-# Tri-Agent
+![Tri-Agent desktop orchestration. Three connected keys represent dispatch, implementation and review.](docs/images/tri-agent.webp)
 
-[简体中文](README.md) · [Release v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2) · [MIT](LICENSE)
+[简体中文](README.md)　·　[Setup](#setup)　·　[Release v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2)　·　[Offline checks](#offline-checks)　·　[MIT](LICENSE)
 
-Tri-Agent lets Codex coordinate two existing Windows desktop conversations. DeepSeek Harness implements a task, Antigravity reviews the output, and Codex verifies it against explicit criteria before accepting or requesting a revision. A local queue connects the apps without keyboard or mouse automation.
+**Tri-Agent lets Codex coordinate two existing desktop conversations on Windows.** You set the goal and acceptance criteria. DeepSeek Harness implements the change, Antigravity reviews it, and Codex independently retests it before accepting, requesting a revision or pausing.
+
+![Codex uses two local receivers to send work to DeepSeek Harness and ask Antigravity for a read-only review. Both report back to Codex.](docs/images/architecture-en.png)
+
+The apps use their own signed-in accounts and keep replies in the selected conversations. Dispatch uses a local queue without simulated mouse or keyboard input. [Try a small task](#try-a-small-task) after setup.
 
 ## Setup
 
 Use one Windows account with Python 3.9+, Node.js 22+, a Codex build with local marketplace support, and signed-in installations of Antigravity App and DeepSeek Harness.
 
 1. Clone the repository or extract the full source archive. Keep the hidden `.agents` folder. The standalone release ZIP contains only the plugin for an existing marketplace.
-2. From the repository root, run the following in PowerShell:
+2. Run these commands in PowerShell from the repository root.
 
 ```powershell
 codex plugin marketplace add .
@@ -29,9 +33,21 @@ The adapters rely on the standard Windows Antigravity installation, its app-mana
 
 ## Try a small task
 
-Use a disposable working folder accessible to both apps. Start and name a conversation in each app. In a new Codex thread, try:
+Suppose `positive_total` should add only positive integers. Summing every value fails as soon as the list contains a negative number. A reviewer can flag a counterexample, then Codex can use that same input to verify the fix.
 
-> Use $tri-agent:tri-dispatch. Have DeepSeek implement positive_total in calc.py and Antigravity review it without editing. Verify that an empty list returns 0 and [-3, 2, 5] returns 7. Confirm the input stays unchanged. Revise until these checks pass or report a blocker.
+![Offline Python example. Adding minus three, two and five yields four. Skipping the negative value gives the expected seven.](docs/images/example-en.png)
+
+The numbers above come from an offline Python example. To try the workflow, open the same disposable project folder in both apps. Send one message in each conversation so the apps save it. Name the conversations “Implementation” and “Review”, then give Codex this task.
+
+```text
+Use $tri-agent:tri-dispatch with “Implementation” in DeepSeek Harness and “Review” in Antigravity.
+Have DeepSeek edit only calc.py to implement positive_total(values). Sum positive integers only.
+Ask Antigravity for a read-only review with counterexamples and code locations.
+Independently check that empty and all-negative lists return 0, [-3, 2, 5] returns 7,
+and the original list stays unchanged. On failure, report the input and the expected
+and actual values. Request a scoped fix, then review and retest. Summarize the evidence
+if the checks pass, or pause and explain any blocker.
+```
 
 Codex must stay active to judge each round. Use the saved cycle ID to resume. Independent tasks can run in parallel with disjoint write scopes. Check original conversations before retrying an uncertain delivery.
 
@@ -47,4 +63,3 @@ python -I -B -X utf8 tests\test_receivers.py
 ```
 
 The tests use temporary state and simulated hosts. They do not send model requests. This independent community project is unaffiliated with the product vendors.
-

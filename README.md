@@ -1,29 +1,31 @@
-# Tri-Agent
+![Tri-Agent 桌面协作，三个相连的按键代表调度、实现与复核](docs/images/tri-agent.webp)
 
-[English](README.en.md) · [下载 v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2) · [MIT](LICENSE)
+[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
 
-在 Windows 上，让 **Codex 派发任务，DeepSeek Harness 实现，Antigravity 复核**。三个应用使用各自已经登录的账号，回复留在选定的桌面对话中。日常派发不模拟键盘、鼠标或剪贴板操作。
+**Tri-Agent 让 Codex 在 Windows 上协调两个已有的桌面对话。** 你给出目标和验收条件，DeepSeek Harness 动手实现，Antigravity 独立复核，Codex 复测后决定通过、返工或暂停。
 
-## 一个例子
+![Codex 通过两个本地接收器分别向 DeepSeek Harness 派发实现任务、向 Antigravity 发起只读复核，再独立验收。](docs/images/architecture-zh.png)
 
-先在两个桌面应用中打开同一个测试目录，在各自的对话里发一条消息，让应用保存会话。给它们取两个容易识别的名字。完成下方安装后，在 Codex 中输入：
+两个应用沿用各自已登录的账号，回复保存在你指定的对话中。日常派发不模拟键鼠，也不用复制启动语。默认按顺序执行，互不依赖的任务可以并行，写入范围应当分开。
+
+## 一次返工示例
+
+要求 `positive_total` 只累加正整数。第一版直接对整个列表求和，遇到负数就会出错。复核时可以用同一个反例说明问题，再让 Codex 用原验收条件检查修复结果。
+
+![离线 Python 示例。输入负三、二、五时，直接求和得到四。过滤掉负三后，结果为七。](docs/images/example-zh.png)
+
+上图的两组结果由 Python 离线计算。要在真实会话中试用，请先[完成安装](#安装)，再用两个桌面应用打开同一个测试目录。各发一条消息保存会话，分别命名为“样例实现”和“样例审核”。然后把下面这段任务交给 Codex。
 
 ```text
-用 $tri-agent:tri-dispatch，在“样例实现”和“样例审核”中完成任务。
-让 DeepSeek 在 calc.py 中写 positive_total(values)，只累加正整数。
-让 Antigravity 只读检查代码，指出反例。
-Codex 独立测试。空列表返回 0，[-3, 2, 5] 返回 7，不能改动原列表。
-有不符合的地方就给出修复提示，复检通过后汇总证据。
+用 $tri-agent:tri-dispatch，指定 DeepSeek Harness 的“样例实现”和 Antigravity 的“样例审核”。
+让 DeepSeek 只修改 calc.py，实现 positive_total(values)，只累加正整数。
+让 Antigravity 只读复核，找出反例和对应代码位置。
+由 Codex 独立测试。空列表和全负数列表返回 0，[-3, 2, 5] 返回 7，原列表不变。
+如果不通过，说明失败的输入、实际值和期望值，限定修改范围后再派发。
+修复后重新复核和测试，通过后汇总证据。遇到阻塞先暂停并说明原因。
 ```
 
-| 步骤 | 负责方 | 结果 |
-| --- | --- | --- |
-| 明确验收条件 | Codex | 固定目标、文件范围、目标会话 |
-| 实现 | DeepSeek Harness | 交付文件、修改说明、未解决的问题 |
-| 复核 | Antigravity | 根据实际产物给出问题位置和可复现反例 |
-| 验收 | Codex | 独立检查，选择通过、返工或暂停 |
-
-默认按顺序执行。互不依赖的任务也可以要求并行处理，避免两个会话同时编辑同一文件。主会话需要保持运行才能持续推进验收，停止后可按流程编号恢复。
+持续验收需要保持 Codex 主会话运行。中断后可以按流程编号恢复。
 
 ## 安装
 
@@ -45,7 +47,7 @@ $scripts = (Resolve-Path .\plugins\tri-agent\skills\tri-dispatch\scripts).Path
 
 ### 2. 接入 Antigravity
 
-请先查看 [Sidecar 代码](plugins/tri-agent/skills/tri-dispatch/scripts/receivers/antigravity/) 及 [Google 的 Sidecar 说明](https://antigravity.google/docs/sidecars/)，再复制：
+请先查看 [Sidecar 代码](plugins/tri-agent/skills/tri-dispatch/scripts/receivers/antigravity/) 及 [Google 的 Sidecar 说明](https://antigravity.google/docs/sidecars/)，再用 PowerShell 复制接收器文件。
 
 ```powershell
 $dest = Join-Path $HOME '.gemini\config\sidecars\tri-agent-desktop'
@@ -94,4 +96,3 @@ python -I -B -X utf8 tests\test_receivers.py
 ```
 
 详见 [工作流与恢复说明](plugins/tri-agent/skills/tri-dispatch/SKILL.md)。本项目为独立社区工具，与相关产品厂商没有隶属关系。
-

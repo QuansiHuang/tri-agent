@@ -1,0 +1,55 @@
+name: Tri-Agent cloud acceptance
+on:
+  push:
+    branches: [research-workflow]
+    paths: ['cloud/acceptance-request.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: research-cloud-acceptance
+  cancel-in-progress: false
+jobs:
+  cpu:
+    if: github.repository == 'QuansiHuang/tri-agent' && github.ref == 'refs/heads/research-workflow'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Offline coordinator regression
+        run: node plugins/tri-agent/skills/tri-research/test.cjs
+      - name: CPU training on generated inputs
+        run: node cloud/run.cjs train fixed
+      - name: Independent scoring of frozen checkpoint
+        run: node cloud/run.cjs score fixed
+  providers:
+    needs: cpu
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require both repository credentials before calling either service
+        env:
+          HAS_GEMINI: ${{ secrets.GEMINI_API_KEY != '' || secrets.GOOGLE_API_KEY != '' }}
+          HAS_DEEPSEEK: ${{ secrets.DEEPSEEK_API_KEY != '' }}
+        run: |
+          echo "Gemini configured=$HAS_GEMINI DeepSeek configured=$HAS_DEEPSEEK"
+          test "$HAS_GEMINI" = true && test "$HAS_DEEPSEEK" = true
+      - name: Gemini plan
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: node cloud/providers.cjs gemini
+      - name: DeepSeek implementation parameters
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
+        run: node cloud/providers.cjs deepseek
+      - name: Train with verified implementation parameters
+        run: node cloud/run.cjs train linked
+      - name: Independent evaluation for Codex review
+        run: node cloud/run.cjs score linked

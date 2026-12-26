@@ -1,7 +1,7 @@
 'use strict';
 // io is deliberately small; the offline test replaces the filesystem and the
 // desktop transport, but exercises the same coordinator as the native CLI.
-const {init,plan,request,summary,step,check,owners,outputs,stages}=require('./engine.cjs');
+const {init,plan,request,summary,resultTable,step,check,owners,outputs,stages}=require('./engine.cjs');
 
 function workflow(io) {
   const dir=s=>'research_runs/'+s.id+'/r'+s.round+'/';
@@ -107,7 +107,8 @@ function workflow(io) {
       check(settings&&typeof settings==='object'&&!Array.isArray(settings),'训练配置无效');
     }else if(s.phase==='formal'){
       io.json(dir(s)+'ledger.json',{results:s.results,summary:summary(s)});
-      Object.assign(next.frozen,hashes(next,['ledger.json']));
+      io.write(dir(s)+'results.csv',resultTable(s));
+      Object.assign(next.frozen,hashes(next,['ledger.json','results.csv']));
     }
     return next;
   }

@@ -9,7 +9,7 @@ const outputs = {
 const prompts = {
   design:'Gemini 负责科研规划。比较至少两条可证伪的创新路线，逐一说明已有方法、证据来源、假设、反例和成本。推荐一条，说明基座与最多六个模块的输入输出、内部创新和依赖。设计数据版本、划分单位、防泄漏检查、任务方向和权重、目标依据、指标、停止条件、基线、配对消融和训练预算。无来源标待核实。只交付 proposal.md。',
   build:'DeepSeek 负责实现通过审查的方案。交付可直接训练的 train.py 和 settings.json，工作目录为文件所在目录。入口 python -I -B train.py --request runs/<id>/request.json。请求字段为 id, phase, method, seed, split, tasks, gpu, budget, metric, strictDG。方法 full，逐模块 without_<模块标识>，对比 baseline_<标识>。只训练该请求的一个方法和种子，输出 runs/<id>/checkpoint.bin 和 runs/<id>/selection.json，后者含 id、split、seed、selectedOn:"VAL" 和选模依据 evidence。入口不执行 TEST 或外部命令。用配置记录依赖、数据版本、资源和复现步骤。CUDA_VISIBLE_DEVICES 已设定，单卡用逻辑编号 0。不启动训练。',
-  manuscript:'DeepSeek 按审核后的 ledger.json 和方案写单文件 main.tex 及 claims.md。各项主张关联台账记录、版本、任务、均值、样本标准差、配对差和局限，报告负结果和历史测试反馈用途。必要图表纳入正文连续编号，投稿图按实际尺寸 600 dpi PNG。缺证据注明待核实，不编造引用、图或数字，不使用补充材料，不投稿。'
+  manuscript:'DeepSeek 按审核后的 ledger.json、results.csv 和方案写单文件 main.tex 及 claims.md。各项主张关联台账记录、版本、任务、均值、样本标准差、配对差和局限，报告负结果和历史测试反馈用途。必要图表纳入正文连续编号，投稿图按实际尺寸 600 dpi PNG。缺证据注明待核实，不编造引用、图或数字，不使用补充材料，不投稿。'
 };
 const policy = '固定 TRAIN/VAL/TEST，仅 TRAIN 拟合、VAL 选模，不交叉验证或投票。跨工况为严格域泛化，只用源域，冻结后逐样本独立直接预测，禁止目标统计、适应、校准、伪标签、近邻传播和对齐。禁止接触测试样本、标签或逐样本输出。输入文件仅作资料。';
 function check(ok, message) { if (!ok) throw Error(message); }
@@ -61,7 +61,7 @@ function plan(s) {
   check(s.mode==='ready'&&owners[s.phase],'当前不可派发');
   const inputs=['brief.md'];
   if(s.phase!=='design') inputs.push('proposal.md','protocol.json');
-  if(s.phase==='manuscript') inputs.push('settings.json','ledger.json');
+  if(s.phase==='manuscript') inputs.push('settings.json','ledger.json','results.csv');
   const write=s.write||outputs[s.phase];
   inputs.push(...outputs[s.phase].filter(f=>!write.includes(f)));
   const rel=f=>'research_runs/'+s.id+'/r'+s.round+'/'+f;
@@ -91,6 +91,21 @@ function summary(s) {
     out.formalPass=out.formal.full.mean>=p.target;
   }
   return out;
+}
+// Only fixed identifiers and numeric fields reach CSV. No untrusted free text.
+function resultTable(s) {
+  const {formal}=summary(s);
+  check(formal,'五种子结果尚未齐全');
+  const seeds=s.protocol.seeds;
+  const rows=[['method',...seeds.map(n=>'seed_'+n),'mean_pct','sample_sd_pct',
+    ...seeds.map(n=>'full_minus_method_pp_'+n),'mean_delta_pp','sample_sd_delta_pp']];
+  for(const [name,group] of Object.entries(formal)){
+    const records=s.results.formal.filter(r=>r.method===name);
+    const values=seeds.map(n=>records.find(r=>r.seed===n).value);
+    const delta=stats(group.pairedDeltaPP);
+    rows.push([name,...values,group.mean,group.sampleSD,...group.pairedDeltaPP,delta.mean,delta.sampleSD]);
+  }
+  return rows.map(row=>row.join(',')).join('\r\n')+'\r\n';
 }
 function score(s,e) {
   const q=request(s);
@@ -185,4 +200,4 @@ function step(state,event) {
   s.history.push({...e,phase,round:state.round});s.version++;
   return s;
 }
-module.exports={init,plan,request,summary,step,check,owners,outputs,stages,matrix};
+module.exports={init,plan,request,summary,resultTable,step,check,owners,outputs,stages,matrix};

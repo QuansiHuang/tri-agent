@@ -1,7 +1,7 @@
 'use strict';
 // All transport, files, receipts and scores are local test fixtures.
 // We fit a tiny linear model on generated samples, never dispatch a real agent.
-const {plan,request,summary,check}=require('./engine.cjs');
+const {plan,request,summary,resultTable,check}=require('./engine.cjs');
 const workflow=require('./workflow.cjs');
 const protocol=require('./protocol.example.json');
 let guardCount=0,fitCount=0;
@@ -122,14 +122,26 @@ rejects(()=>wf.decide(s,approve({modules:{feature:{supported:false}}})),'缺少�
 s=wf.decide(s,approve({modules:{feature:{supported:true,evidence:'simulated gate, not a scientific claim'}}}));
 while(s.mode==='ready'&&s.phase==='formal')train();
 const metrics=summary(s);
+const partial=JSON.parse(JSON.stringify(s));
+partial.results.formal.pop();
+rejects(()=>resultTable(partial),'尚未齐全');
 check(s.results.pilot[0].seed===s.results.ablation[0].seed,'unpaired seed');
 check(metrics.formalPass&&s.results.formal.length===15&&metrics.formal.full.sampleSD===0,'formal summary');
 const varied=JSON.parse(JSON.stringify(s));
 varied.results.formal.filter(r=>r.method==='full').forEach((r,i)=>r.value=81+i);
 check(!summary(varied).formalPass&&Math.abs(summary(varied).formal.full.sampleSD-Math.sqrt(2.5))<1e-10,'SD or threshold');
+const csv=resultTable(varied).trim().split('\r\n').map(line=>line.split(','));
+check(csv.length===4&&csv[0].length===15&&csv.every(row=>row.length===15),'CSV dimensions');
+check(csv[1][0]==='full'&&csv[1][6]==='83'&&csv[2][13]==='-17','CSV pairing sign');
+check(Math.abs(Number(csv[2][14])-Math.sqrt(2.5))<1e-10,'paired SD');
 rejects(()=>wf.decide(s,approve()),'写作授权');
 s=wf.decide(s,approve({writingAuthorized:true}));
 check(plan(s).dsh.inputs.some(f=>f.endsWith('ledger.json')),'missing ledger');
+const csvPath=wf.inspect(s).folder+'results.csv';
+check(read(csvPath)===resultTable(s)&&plan(s).dsh.inputs.includes(csvPath),'unverified table');
+write(csvPath,'tampered');
+rejects(()=>wf.dispatch(s,'demo'),'文件变化');
+write(csvPath,resultTable(s));
 deliver();
 s=wf.decide(s,approve());
 check(s.mode==='accepted'&&events.join()==='agy,agy,dsh,dsh'&&fitCount===17,'role order');

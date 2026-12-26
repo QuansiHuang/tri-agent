@@ -65,6 +65,10 @@ brief.md 第一行是目标（最多 450 字），全文最多 32000 字。使�
 {"type":"score","version":8,"id":"bearing-1-pilot-0-1","split":"demo-split-v1","tasks":["source_a_to_b","source_b_to_a"],"metric":"Source validation accuracy (%)","value":81.2,"checkpoint":"替换为实际摘要","frozen":true,"valOnly":true,"independent":true,"evidence":"授权汇总记录编号及复核依据"}
 ```
 
+## 正式出表
+
+正式阶段通过审核并获写作授权后，工作目录自动生成 ledger.json 和 results.csv，两者均登记摘要。CSV 每行一种方法，五列独立种子，随后为均值、样本标准差、五列同种子配对差及差值均值与样本标准差。差值按完整方法减当前方法计算，正数表示完整方法更高，单位为百分点。数值不预先四舍五入。单种子结果不参与五种子汇总。结果未齐不出表；修稿时必须从审核记录核对，不能手改表格。是否需要进一步的统计检验按实验前登记的计划执行。
+
 ## 中断与限度
 
 - `show` 只读。用 type=pause / resume 加 version 和 evidence 暂停或恢复流程。暂停不终止外部作业。失败退出后用 type=retry、idle=true、证据和版本申请同种子新尝试。type=stop 只用于没有在途任务时。

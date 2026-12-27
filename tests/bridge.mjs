@@ -23,11 +23,20 @@ function polls(t,accelerate=false){
   const callbacks=new Set();
   const nativeSet=global.setTimeout, nativeClear=global.clearTimeout;
   t.mock.method(global,"setTimeout",(fn,ms,...args)=>{
-    if(ms!==750)return nativeSet(fn,accelerate && ms>1000 ? 50 : ms,...args);
+    // Expire the first send only after its intended host callback is entered.
+    // Slow filesystem validation must not replace the stall being exercised.
+    if(typeof accelerate === "object" && accelerate && ms>3000){
+      const timer={cancelled:false};
+      accelerate.promise.then(()=>{ if(!timer.cancelled)fn(...args); });
+      accelerate=false;
+      return timer;
+    }
+    if(ms!==750)return nativeSet(fn,accelerate === true && ms>1000 ? 50 : ms,...args);
     callbacks.add(fn);
     return fn;
   });
   t.mock.method(global,"clearTimeout",timer=>{
+    if(timer && Object.hasOwn(timer,"cancelled")){ timer.cancelled=true;return; }
     if(!callbacks.delete(timer))nativeClear(timer);
   });
   return async()=>{
@@ -300,7 +309,7 @@ async function finishes(fn,release){
   try{
     const stalled=Symbol("stalled");
     const result=await Promise.race([
-      fn,sleep(750,stalled,{signal:bound.signal})
+      fn,sleep(5000,stalled,{signal:bound.signal})
     ]);
     assert.notEqual(result,stalled,"host promise blocked the entire receiver");
     return result;
@@ -329,17 +338,19 @@ for(const stage of ["resolve","followup","flush"]){
     const gate=Promise.withResolvers();
     const events=[];
     let stalled=true;
+    const entered=Promise.withResolvers();
+    function block(){entered.resolve();return gate.promise;}
     const {poll}=await desktop(t,{
-      accelerate:true,
+      accelerate:entered,
       resolve:async id=>{
-        if(stalled && stage==="resolve")await gate.promise;
+        if(stalled && stage==="resolve")await block();
         return {agent:{id,status:"idle",session:{},async followup(){
           events.push(id);
-          if(stalled && stage==="followup")await gate.promise;
+          if(stalled && stage==="followup")await block();
         }}};
       },
       flush:async()=>{
-        if(stalled && stage==="flush")await gate.promise;
+        if(stalled && stage==="flush")await block();
         return true;
       }
     });

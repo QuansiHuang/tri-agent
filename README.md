@@ -1,6 +1,6 @@
 ![Tri-Agent 桌面协作，三个相连的按键代表调度、实现与复核](docs/images/tri-agent.webp)
 
-[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.2.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.2.0)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
+[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.3.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.3.0)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
 
 **Tri-Agent 让 Codex 在 Windows 上协调两个已有的桌面对话。** 你给出目标和验收条件，DeepSeek Harness 动手实现，Antigravity 独立复核，Codex 复测后决定通过、返工或暂停。
 
@@ -27,16 +27,38 @@
 
 持续验收需要保持 Codex 主会话运行。中断后可以按流程编号恢复。
 
-## 从 3.1.2 升级
+## 新版使用示例
+
+不记得流程编号时，可以直接让 Codex 查找。只想查看状态时，请说明“只检查，不派发”。
+
+| 你可以这样说 | 插件做什么 |
+| --- | --- |
+| 用 $tri-agent 检查安装和在线状态，不发消息 | 比对接收器文件、Node 路径和心跳，区分已安装与已加载 |
+| 查一下“示例项目”最近没完成的目标 | 按项目和进度筛选，显示当前轮次、剩余额度和建议的下一步 |
+| 继续上次的文字修订，保留原标准 | 引用上次有效稿，放在独立的只读文件里，按原条件复核 |
+| 重新核对交付物并导出简版验收报告 | 对照原回执和文件快照，生成不含任务正文、路径和会话标识的 Markdown 报告 |
+
+在 PowerShell 中完成下方安装并设置 `$scripts` 后，可以运行这些只读命令。
+
+```powershell
+python -I -B -X utf8 "$scripts\doctor.py" --offline
+python -I -B -X utf8 "$scripts\doctor.py"
+python -I -B -X utf8 "$scripts\overview.py" --unfinished --limit 5
+python -I -B -X utf8 "$scripts\overview.py" --diagnose
+```
+
+`--offline` 仅比较安装文件。检查不同位置的接收器可指定 `--dsh-dir` 或 `--agy-dir`。默认运行还会检查心跳，`installed` 和 `ready` 分别表示文件已匹配、两端已加载对应运行版本。查看历史不会自动继续任务。需要重绑或解绑时，请明确指定项目、应用和原会话，原对话会保留。
+
+## 从旧版升级
 
 先让正在进行的任务结束，记下流程编号，备份原有插件目录和两个桌面接收器。保留本地队列和各项目里的 `.tri-agent/`。这些目录包含恢复所需的记录，请勿随插件一同上传。
 
 1. 将完整源码解压到独立目录。按下方说明更新 Codex 插件市场和插件。保留原有的全局技能或市场名称时，请核对它实际指向的目录。
 2. 更新 Antigravity 的 `sidecar.mjs` 和 `receiver.mjs`，保留自己在 `sidecar.json` 设置的 Node 路径。在 DeepSeek Harness 中更新已登记的插件目录，保留原有授权。不要同时运行新旧两个副本。
-3. 在两个应用下次正常启动后执行[健康检查](#4-检查和试用)。两个接收器都应报告 `ready: true` 和 `receiver_version: "3.2.0"`。旧接收器的版本可能显示为 `null`。
+3. 在两个应用下次正常启动后执行[健康检查](#4-检查和试用)。两个接收器都应报告 `ready: true` 和 `receiver_version: "3.3.0"`。旧接收器的版本可能显示为 `null`。
 4. 对已有流程先查询原编号。旧任务缺少必要的历史证据时，请核对会话、交付文件和原任务，避免重复投递。需要回退时，先停止新派发并核对在途任务，再恢复对应备份。
 
-[查看版本说明](CHANGELOG.md)　·　[直接使用独立插件包](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.2.0/tri-agent-desktop-3.2.0.zip)
+[查看版本说明](CHANGELOG.md)　·　[直接使用独立插件包](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.3.0/tri-agent-desktop-3.3.0.zip)
 
 ## 安装
 
@@ -113,8 +135,8 @@ python -I -B -X utf8 "$scripts\cycle.py" --check .\plan.json
 
 ```powershell
 python -I -B -X utf8 tests\run_all.py
-# 可选长测，连续 50 次实现，另含一次恢复复核
-python -I -B -X utf8 tests\run_all.py --rounds 50
+# 可选长测，连续 100 次实现，另含一次恢复复核
+python -I -B -X utf8 tests\run_all.py --rounds 100
 ```
 
 详见 [工作流与恢复说明](plugins/tri-agent/skills/tri-dispatch/SKILL.md)。本项目为独立社区工具，与相关产品厂商没有隶属关系。

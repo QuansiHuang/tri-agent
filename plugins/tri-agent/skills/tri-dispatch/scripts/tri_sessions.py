@@ -10,8 +10,7 @@ import re
 import sqlite3
 import sys
 from contextlib import contextmanager, closing
-from urllib.parse import urlsplit
-from urllib.request import url2pathname
+from urllib.parse import unquote, urlsplit
 
 HOME = Path.home()
 STATE = Path(os.environ["LOCALAPPDATA"]) / "tri-agent/v2"
@@ -25,13 +24,47 @@ def valid_id(key, value):
 
 
 def local_date(text):
+    if isinstance(text, bool):
+        raise ValueError("无效的时间戳")
     if isinstance(text, (float, int)):
         value = dt.datetime.fromtimestamp(text / 1000, dt.timezone.utc)
     else:
         # Python 3.9 only accepts three or six digits for fractional seconds.
         iso = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), text.replace("Z", "+00:00"))
+        # Normalize basic UTC offsets for Python 3.9, which silently carries +01:60.
+        offset = re.search(r"([+-]\d{2}):?(\d{2})$", iso)
+        if offset:
+            if int(offset[2]) >= 60:
+                raise ValueError("无效的时区偏移")
+            iso = iso[: offset.start()] + offset[1] + ":" + offset[2]
         value = dt.datetime.fromisoformat(iso)
     return value.astimezone().isoformat()
+
+
+def local_workspace(cwd):
+    """Check the spelling before any filesystem lookup, including UNC paths."""
+    if not isinstance(cwd, str) or not re.match(r"^[A-Za-z]:[\\/]", cwd):
+        return False
+    parts = Path(cwd).parts[1:]
+    return bool(parts) and all(
+        not part.endswith((" ", "."))
+        and not re.search(r'[\x00-\x1f<>:"|?*\ud800-\udfff]', part)
+        and not Path(part).is_reserved()
+        for part in parts
+    )
+
+
+def _workspace_uri(uri):
+    if re.search(r"[\x00-\x1f]|%(?![0-9A-Fa-f]{2})", uri):
+        return ""
+    try:
+        link = urlsplit(uri)
+        if link.scheme != "file" or link.netloc or link.query or link.fragment:
+            return ""
+        cwd = unquote(link.path, errors="strict").removeprefix("/")
+    except ValueError:
+        return ""
+    return str(Path(cwd)) if local_workspace(cwd) else ""
 
 
 def _index_text(raw):
@@ -42,7 +75,7 @@ def _index_text(raw):
         return raw
 
 
-def agy_index(sid=None, desktop=True):
+def agy_index(sid=None, desktop=True, *, on_invalid=None):
     origin = "antigravity"
     db = HOME / ".gemini" / origin / "conversation_summaries.db"
     if not db.is_file():
@@ -57,32 +90,29 @@ def agy_index(sid=None, desktop=True):
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
             conn.text_factory = _index_text
             for uid, title, date, uris, status, busy in conn.execute(sql, args):
-                if not valid_id("agy", uid) or (title is not None and not isinstance(title, str)):
-                    continue
                 try:
+                    if not valid_id("agy", uid) or not isinstance(title, (str, type(None))):
+                        raise ValueError("无效的会话信息")
                     workspaces = json.loads(uris or "[]")
                     if not isinstance(workspaces, list) or not all(
                         isinstance(u, str) for u in workspaces
                     ):
-                        continue
-                    links = [urlsplit(u) for u in workspaces]
-                    roots = [
-                        str(Path(url2pathname(re.sub(r"^/([a-zA-Z])%3[aA]", r"/\1:", u.path))))
-                        for u in links
-                        if u.scheme == "file" and not (u.netloc or u.query or u.fragment)
-                    ]
+                        raise ValueError("无效的工作目录列表")
+                    cwd = _workspace_uri(workspaces[0]) if len(workspaces) == 1 else ""
                     stamp = local_date(date)
                 except (ValueError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
+                    if on_invalid:
+                        on_invalid(uid, title)
                     continue
                 why = ""
-                if len(roots) != 1 or len(links) != 1:
+                if not cwd:
                     why = "需要唯一的本地工作目录"
                 elif busy or status not in ("CASCADE_RUN_STATUS_IDLE", "IDLE"):
                     why = "会话尚未空闲"
                 yield dict(
                     session=uid,
                     title=title or "",
-                    cwd=roots[0] if len(roots) == 1 else "",
+                    cwd=cwd,
                     updated=stamp,
                     source="app",
                     blocked=why,
@@ -94,7 +124,7 @@ def agy_index(sid=None, desktop=True):
         raise ValueError(f"Antigravity 本地索引不可用 {exc}") from None
 
 
-def dsh_index(sid=None):
+def dsh_index(sid=None, *, on_invalid=None):
     home = Path(os.environ.get("DSH_HOME") or HOME / ".dsh")
     if not home.is_absolute():
         raise ValueError("DSH_HOME 必须使用绝对路径")
@@ -105,32 +135,44 @@ def dsh_index(sid=None):
         uid = path.name
         if not valid_id("dsh", uid) or not path.is_dir():
             continue
+        title = None
         try:
             data = json.loads((index / (uid + ".json")).read_bytes())["record"]
-            rows, ident = data["rows"], data["identity"]
-            if any(ident.get(k, uid) != uid for k in ("sessionId", "session_id")):
-                continue
+            rows = data["rows"]
 
             def value(k):
                 return rows.get(k, {}).get("val")
 
             if value("subagent"):
                 continue
-            info = value("sessionListMetadata") or {}
+            title = value("title")
+            ident = data["identity"]
+            if any(ident.get(k, uid) != uid for k in ("sessionId", "session_id")):
+                raise ValueError("会话 ID 与目录不符")
+            info = value("sessionListMetadata")
+            boundary = value("turnBoundary")
+            if info is None:
+                info = {}
+            if boundary is None:
+                boundary = {}
             if info.get("blank"):
                 continue
             cwd = ident.get("cwd") or ""
-            date = local_date(info.get("lastPromptAt") or ident["createdAt"])
-            title = value("title")
+            prompt = info.get("lastPromptAt")
+            date = local_date(ident["createdAt"] if prompt in (None, "") else prompt)
+            # Escaped unpaired surrogates survive json.loads but break UTF-8 output.
+            for field in (title, cwd):
+                if isinstance(field, str):
+                    field.encode("utf-8")
             current = value("workingDirectory")
             why = ""
-            if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            if not local_workspace(cwd):
                 cwd, why = "", "没有已记录的本地目录"
             elif current not in (None, "") and (
                 not isinstance(current, str) or Path(current) != Path(cwd)
             ):
                 why = "当前目录与会话原始目录不一致"
-            elif (value("turnBoundary") or {}).get("openTurnStartSeq") is not None:
+            elif boundary.get("openTurnStartSeq") is not None:
                 why = "会话尚未空闲"
             yield dict(
                 session=uid,
@@ -140,7 +182,17 @@ def dsh_index(sid=None):
                 source="dsh",
                 blocked=why,
             )
-        except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        except (
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ):
+            if on_invalid:
+                on_invalid(uid, title)
             print(f"索引不完整，跳过 {uid}", file=sys.stderr)
 
 

@@ -173,8 +173,21 @@ def exercise(src, root, rounds, opts, host, plan, cases):
         assert not (queue / "pending" / (job + ".json")).exists()
 
     wait_until(lambda: all((queue / (key + ".json")).exists() for key in ("agy", "dsh")))
+
+    def invoke(tool, *args):
+        result = sp.run(
+            PYTHON + [src / tool, *args], capture_output=True, encoding="utf-8", timeout=20, **opts
+        )
+        assert result.returncode == 0, (tool, result.stderr, result.stdout)
+        return result.stdout
+
+    check = json.loads(invoke("cycle.py", "--check", root / "plan.json"))
+    assert check["ok"] and not check["published"]
+    assert not (root / "events.log").exists() and not list((queue / "runs").glob("*.json"))
     state = cli("--start", root / "plan.json")
     uid = state["id"]
+    pending = json.loads(invoke("overview.py", "--unfinished"))
+    assert pending["matched"] == 1 and pending["cycles"][0]["id"] == uid
     previous = None
     expected = [sum(row) for row in cases]
     all_files = plan["inputs"] + plan["outputs"]
@@ -271,6 +284,17 @@ def exercise(src, root, rounds, opts, host, plan, cases):
     assert not list((queue / "pending").glob("*.json"))
     assert {p.name for p in work.iterdir()} == set(all_files + [".tri-agent"])
     assert host.poll() is None
+    assert not json.loads(invoke("overview.py", "--unfinished"))["matched"]
+    assert not json.loads(invoke("overview.py", "--diagnose"))["matched"]
+    details = json.loads(invoke("overview.py", "--detail", uid, "--materials", work))
+    assert details["materials"]["status"] == "current"
+    assert len(details["history"]) == rounds + 1
+    assert details["history"][-1]["reused_implementation"]
+    assert details["history"][-1]["passed"] == [1, 2]
+    report = invoke("acceptance_report.py", uid, "--workspace", work)
+    assert "2/2" in report and uid not in report and str(work) not in report
+    assert read(work / "totals.json") == expected and data.read_bytes() == original
+    assert (root / "events.log").read_text(encoding="utf-8").splitlines() == events
 
 
 def run(src, root, rounds, node):

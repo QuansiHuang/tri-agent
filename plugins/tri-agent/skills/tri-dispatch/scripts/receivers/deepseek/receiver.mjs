@@ -1,5 +1,6 @@
 // Desktop-owned, local-only receiver. No network listener, browser, keyboard, or clipboard.
 import {promises as fs} from "node:fs";
+import {isUtf8} from "node:buffer";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
 const base=path.resolve(process.env.LOCALAPPDATA,"tri-agent","v3");
@@ -7,26 +8,44 @@ const validId=/^[0-9a-f]{10}$/;
 const validSession=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 const routesLimit=4*1024*1024;
-const receiverVersion="3.2.0";
-async function load(file,limit=64000) {
-  const st=await fs.lstat(file);
-  if(!st.isFile() || st.isSymbolicLink() || st.size>limit || st.nlink!==1) throw Error("invalid_record");
-  const bytes=await fs.readFile(file);
-  if(bytes.length>limit)throw Error("invalid_record");
-  return JSON.parse(bytes.toString("utf8"));
+const receiverVersion="3.3.0";
+function unchanged(a,b){
+  return b.isFile() && b.nlink===1n && a.dev===b.dev && a.ino===b.ino &&
+    a.size===b.size && a.mtimeNs===b.mtimeNs && a.ctimeNs===b.ctimeNs;
 }
-async function write(file,obj,retryReceipt=false){
+async function load(file,limit=64000){
+  const st=await fs.lstat(file,{bigint:true});
+  if(!st.isFile() || st.nlink!==1n || st.size>limit)throw Error("invalid_record");
+  const handle=await fs.open(file,"r");
+  try{
+    if(!unchanged(st,await handle.stat({bigint:true})))throw Error("invalid_record");
+    // Never allocate for a replacement file or follow an append past the budget.
+    const bytes=Buffer.alloc(Number(st.size));
+    for(let offset=0;offset<bytes.length;){
+      const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset);
+      if(!bytesRead)throw Error("invalid_record");
+      offset+=bytesRead;
+    }
+    if(!unchanged(st,await fs.lstat(file,{bigint:true})) || !isUtf8(bytes))throw Error("invalid_record");
+    return JSON.parse(bytes.toString("utf8"));
+  }finally{await handle.close();}
+}
+async function write(file,obj,stillOwned){
   const tmp=file+"."+randomUUID()+".tmp";
   const handle=await fs.open(tmp,"wx");
   try {
     try { await handle.writeFile(JSON.stringify(obj)); }
     finally { await handle.close(); }
     for(let attempt=0;;attempt++){
-      try { await fs.rename(tmp,file); return; }
+      try {
+        if(stillOwned && !await stillOwned())return;
+        await fs.rename(tmp,file);
+        return;
+      }
       catch(error){
         // Windows readers can momentarily hold the claim without delete sharing.
         // Retry only this rename. Never invoke the desktop action a second time.
-        if(!retryReceipt || attempt>=5 || !["EPERM","EBUSY","EACCES"].includes(error.code))throw error;
+        if(!stillOwned || attempt>=5 || !["EPERM","EBUSY","EACCES"].includes(error.code))throw error;
         await new Promise(resolve=>setTimeout(resolve,15*(2**attempt)));
       }
     }
@@ -37,9 +56,9 @@ function valid(key,sid){
 }
 function validTarget(key,item){
   if(item.key!==undefined && item.key!==key)return false;
-  if(typeof item.title!=="string" || !item.title.trim())return false;
+  if(typeof item.title!=="string" || !item.title.isWellFormed() || !item.title.trim())return false;
   const cwd=item.cwd;
-  if(typeof cwd!=="string" || !path.isAbsolute(cwd) || /[\x00-\x1f]/.test(cwd))return false;
+  if(typeof cwd!=="string" || !cwd.isWellFormed() || !path.isAbsolute(cwd) || /[\x00-\x1f]/.test(cwd))return false;
   if(process.platform==="win32" && !/^(?:[a-z]:|[\\/]{2})/i.test(cwd))return false;
   const full=path.resolve(cwd);
   return full!==path.parse(full).root;
@@ -56,9 +75,11 @@ async function bounded(value,ms){
 }
 
 // Serialise lifecycle writes when desktop effects overlap in one host.
-let heartbeats=Promise.resolve();
+let heartbeats=Promise.resolve(), launches=0;
+const published=new Map();
 export async function start(key,send,health){
   if(!["agy","dsh"].includes(key)) throw Error("invalid_target");
+  const generation=++launches;
   const pending=path.join(base,"pending"), receipts=path.join(base,"receipts");
   for(const folder of [base,pending,receipts]){
     await fs.mkdir(folder,{recursive:true});
@@ -74,9 +95,15 @@ export async function start(key,send,health){
   }
   function publish(ready){
     const update=heartbeats.then(async()=>{
+      // Initial probes can finish out of order. Only a successful write takes over.
+      if(generation<(published.get(key)??0)){
+        stopped=true;
+        return;
+      }
       if(available!==undefined && !await ownsHeartbeat())return;
       if(ready && stopped)return;
       await write(beat,{key,version:3,routesLimit,receiverVersion,instance,at:Date.now(),available:ready});
+      published.set(key,generation);
       available=ready;
       last=Date.now();
     });
@@ -91,7 +118,10 @@ export async function start(key,send,health){
     const dest=auth[key]?.[item.session];
     return dest && dest.cwd===item.cwd && dest.title===item.title;
   }
-  async function processOne(id){
+  // A removed receipt must not make a live request eligible again.
+  const claimed=new Map();
+  async function candidate(id){
+    if(claimed.has(id))return;
     const file=path.join(pending,id+".json");
     const req=await load(file);
     const item=req.workers?.[key];
@@ -100,14 +130,25 @@ export async function start(key,send,health){
     try{await fs.access(rc);return;}catch(e){if(e.code!=="ENOENT")throw e;}
     const started=Date.now();
     if(!Number.isSafeInteger(req.until) || req.until<=started || req.until-started>120000) return;
-    if(typeof item.body!=="string" || !item.body.startsWith("【Tri-Agent "+id+"-"+key+"】") ||
+    const prefix="【Tri-Agent "+id+"-"+key+"】";
+    if(typeof item.body!=="string" || !item.body.startsWith(prefix) ||
+       !item.body.isWellFormed() || !item.body.slice(prefix.length).trim() ||
        item.body.length>7500 || /[\x00-\x1f]/.test(item.body)) return;
-    if(!await routed(item))return;
+    return {id,file,req,item,rc};
+  }
+  async function processOne({id,file,req,item,rc}){
+    const started=Date.now();
+    if(req.until<=started || !await routed(item))return;
+    // A previous host call can outlive a queued request.
+    await fs.access(file);
     if(stopped || Date.now()>=req.until) return;
     const record={id,key,instance,session:item.session,started,status:"claim"};
     // Exclusive create before any action. Failure or crash never replays a prompt.
-    try{await fs.writeFile(rc,JSON.stringify(record),{flag:"wx"});}
+    const claim=JSON.stringify(record);
+    try{await fs.writeFile(rc,claim,{flag:"wx"});}
     catch(e){if(e.code==="EEXIST")return;throw e;}
+    claimed.set(id,req.until);
+    const ownsClaim=async()=>JSON.stringify(await load(rc))===claim;
     // The dispatcher may withdraw a pending file while the host loads a session.
     let open=true;
     async function assertCurrent(){
@@ -116,7 +157,7 @@ export async function start(key,send,health){
         if(stopped || !await probe() || !await ownsHeartbeat() || !await routed(item))throw Error();
         const current=await load(file);
         const target=current.workers?.[key];
-        if(current.id!==id || current.until!==req.until || !target ||
+        if(!await ownsClaim() || current.id!==id || current.until!==req.until || !target ||
            ["key","session","instance","cwd","title","body"].some(k=>target[k]!==item[k]))throw Error();
       }catch{throw Error("not_available");}
       if(!open || stopped)throw Error("not_available");
@@ -137,16 +178,25 @@ export async function start(key,send,health){
       open=false;
     }
     record.finished=Date.now();
-    await write(rc,record,true);
+    await write(rc,record,ownsClaim);
   }
   async function drain(){
     running=true;
     try{
-      for(const name of await fs.readdir(pending)){
-        const id=name.slice(0,-5);
+      const now=Date.now();
+      for(const [id,until] of claimed)if(until<=now)claimed.delete(id);
+      // Keep lookahead bounded even with a large queue. Only reads overlap.
+      const names=await fs.readdir(pending);
+      for(let i=0;i<names.length;i+=32){
         if(stopped || !available)break;
-        if(name.endsWith(".json")&&validId.test(id)){
-          try{await processOne(id);}catch{ /* Invalid local data never becomes a send. */ }
+        const batch=await Promise.all(names.slice(i,i+32).map(name=>{
+          const id=name.slice(0,-5);
+          if(name.endsWith(".json") && validId.test(id))return candidate(id).catch(()=>null);
+        }));
+        const jobs=batch.filter(Boolean).sort((a,b)=>a.req.until-b.req.until);
+        for(const job of jobs){
+          if(stopped || !available)break;
+          try{await processOne(job);}catch{ /* Isolate a failed record from the queue. */ }
         }
       }
     }finally{running=false;}

@@ -6,6 +6,7 @@ from ctypes import wintypes
 from contextlib import ExitStack
 import datetime as dt
 import json
+import msvcrt
 import os
 import re
 import secrets
@@ -159,6 +160,14 @@ SETTLE_NS = 50_000_000
 REFUSAL_PREFIX_NS = 500_000_000
 
 
+def _check_reply_folder(folder):
+    # 提交时保存的是规范路径。工作区本身或上层被换成联接后，末两级仍可能正常。
+    normal(folder.parent)
+    normal(folder)
+    if folder.resolve(strict=True) != folder:
+        raise ValueError("回传工作区的实际路径发生变化")
+
+
 def _reply_version(st):
     if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > REPLY_LIMIT:
         raise ValueError("回复须为不超过 8 KiB 的普通文本文件")
@@ -178,7 +187,7 @@ def _read_snapshot(path, version):
     return raw
 
 
-def _settled(path, version, answer, cutoff):
+def _settled(path, version, answer, cutoff, raw):
     # 分段写入可能在两次打开之间留下合法短答。拒绝语的前缀留到下次轮询，
     # 其余新答复只等很短的时间，通常仍可在首次检查中接收。
     age = max(0, time.time_ns() - version[3])
@@ -198,9 +207,20 @@ def _settled(path, version, answer, cutoff):
     if handle == INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        return _reply_version(normal(path).stat()) == version
-    finally:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
         _close(handle)
+        raise
+    try:
+        # 文件号、长度和修改时间可能完全相同。用排除写入的句柄逐字节复验。
+        _check_reply_folder(path.parent)
+        return (
+            _reply_version(os.fstat(fd)) == version
+            and os.read(fd, REPLY_LIMIT + 1) == raw
+            and _reply_version(normal(path).stat()) == version
+        )
+    finally:
+        os.close(fd)  # open_osfhandle 成功后描述符接管句柄。
 
 
 def _epoch_ns(stamp):
@@ -209,6 +229,15 @@ def _epoch_ns(stamp):
         raise ValueError("交接时间须包含时区")
     elapsed = stamp - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
     return (elapsed // dt.timedelta(microseconds=1)) * 1000
+
+
+_FROZEN = ("received", "blocked", "missing_output", "changed_after_receipt")
+
+
+def _report_time(value):
+    if not isinstance(value, str):
+        raise ValueError("交接记录缺少时间")
+    return dt.datetime.fromisoformat(value)
 
 
 def check(report):
@@ -221,24 +250,42 @@ def check(report):
         or not set(report["workers"]) <= {"agy", "dsh"}
     ):
         raise ValueError("交接记录的编号或接收方无效")
-    created_ns = _epoch_ns(dt.datetime.fromisoformat(report["created"]))
-    cutoff = dt.datetime.fromisoformat(report["expires"])
+    created_ns = _epoch_ns(_report_time(report.get("created")))
+    cutoff = _report_time(report.get("expires"))
     cutoff_ns = _epoch_ns(cutoff)
-    if created_ns >= cutoff_ns:
+    if not 30_000_000_000 <= cutoff_ns - created_ns <= 900_000_000_000:
         raise ValueError("交接时间范围无效")
+    # 先校验整份记录。第二方的记录损坏时，第一方也不应提前冻结。
     for k, r in report["workers"].items():
-        if not isinstance(r, dict) or not isinstance(r.get("status"), str):
-            raise ValueError("交接记录缺少接收方状态")
-        # 自动调度会给已接收的答复追加验收结论，不能再用磁盘内容覆盖。
-        if r["status"] in ("received", "blocked", "missing_output", "changed_after_receipt"):
+        if (
+            not isinstance(r, dict)
+            or r.get("status") not in _FROZEN + ("waiting", "invalid", "late", "expired")
+            or any(
+                not isinstance(r.get(n), str) or not r[n].strip()
+                for n in ("session", "title", "token", "root", "folder")
+            )
+            or not re.fullmatch("[0-9a-f]{12}", r["token"])
+        ):
+            raise ValueError("交接记录的接收方信息无效")
+        root = Path(r["root"])
+        if (
+            not root.is_absolute()
+            or root == root.parent
+            or ".." in root.parts
+            or Path(r["folder"]) != root / ".tri-agent" / (report["id"] + "-" + k)
+        ):
+            raise ValueError("回传目录不匹配")
+        if r["status"] in _FROZEN:
             if not isinstance(r.get("answer"), str) or not r["answer"].strip():
                 raise ValueError("交接记录缺少已接收的答复")
+            if not created_ns <= _epoch_ns(_report_time(r.get("changed"))) <= cutoff_ns:
+                raise ValueError("记录中的回复时间超出交接期限")
+    for r in report["workers"].values():
+        # 自动调度会给已接收的答复追加验收结论，不能再用磁盘内容覆盖。
+        if r["status"] in _FROZEN:
             continue
         folder = Path(r["folder"])
-        if folder != Path(r["root"]) / ".tri-agent" / (report["id"] + "-" + k):
-            raise ValueError("回传目录不匹配")
-        normal(folder.parent)
-        normal(folder)
+        _check_reply_folder(folder)
         path = folder / "reply.txt"
         r["status"] = "waiting"
         try:
@@ -252,10 +299,16 @@ def check(report):
                 r["status"] = "late"
                 continue
             raw = _read_snapshot(path, version)
-            parts = raw.decode("utf-8-sig").strip().splitlines() if raw is not None else []
-            if len(parts) >= 2 and parts[0].strip() == r["token"] and parts[1].strip():
+            text = raw.decode("utf-8-sig") if raw is not None else ""
+            # splitlines 还把垂直制表符等视为换行，不能让它们充当标记和答案的分隔符。
+            parts = text.splitlines()
+            if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]", text) or (
+                len(parts) >= 2 and re.match(r"^[\s*#]*[\u200b\ufeff]", parts[1])
+            ):
+                r["status"] = "invalid"
+            elif len(parts) >= 2 and parts[0] == r["token"] and parts[1].strip():
                 answer = "\n".join(parts[1:]).strip()
-                if _settled(path, version, answer, cutoff):
+                if _settled(path, version, answer, cutoff, raw):
                     changed = (
                         dt.datetime.fromtimestamp(st.st_mtime)
                         .astimezone()
@@ -263,7 +316,7 @@ def check(report):
                     )
                     r.update(status="received", answer=answer, changed=changed)
                     continue
-            elif parts and (len(parts) > 1 or not r["token"].startswith(parts[0].strip())):
+            elif parts and (len(parts) > 1 or not r["token"].startswith(parts[0])):
                 r["status"] = "invalid"
         except (FileNotFoundError, PermissionError):
             # 写入方可能仍占用文件或正在替换临时文件。

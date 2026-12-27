@@ -1,6 +1,24 @@
 # Tri-Agent 版本说明
 
-[中文指南](README.md) · [English guide](README.en.md) · [v3.2.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.2.0)
+[中文指南](README.md) · [English guide](README.en.md) · [v3.3.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.3.0)
+
+## 3.3.0
+
+### 从上次进度继续
+
+- `overview.py` 能按项目和阶段找回流程编号，单独查看未完成、暂停或超时的目标，检查多个流程是否共用一个任务。默认只读取本地记录。
+- `doctor.py` 分开检查磁盘文件、运行版本和心跳。可选离线检查，不启动应用。
+- `acceptance_report.py` 重新核对已验收结果与双方回执，按轮导出简版 Markdown。需要业务详情时才附带目标和核验依据。
+
+### 防止误派发和误验收
+
+- 项目绑定支持逐端核验和按原 ID 解绑。接收器忙碌、会话身份改变、目录异常和损坏索引会分别处理。
+- 纯文本返工单独携带上一份有效稿。省略写入范围时继承上一轮限制。复核前会再检查实现记录和材料。恢复时核对历史轮次、快照和授权。
+- 发布前复查原材料、接收器实例和剩余时限。减少状态不变时的重复写盘。回传时复读文本并检查目录位置和回执归属。
+
+### English summary
+
+Find interrupted goals by project, compare installed receivers with live heartbeats, and export a short Markdown report after acceptance. Text revisions receive the last valid draft as a separate read-only attachment. The dispatcher rechecks the materials, receiver instance and deadline before publication. Updating the plugin requires updating both desktop receivers.
 
 ## 3.2.0
 

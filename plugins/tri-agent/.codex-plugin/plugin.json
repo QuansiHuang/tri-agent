@@ -1,7 +1,7 @@
 {
   "name": "tri-agent",
-  "version": "3.2.0",
-  "description": "用 Codex 协调 DeepSeek Harness 和 Antigravity 桌面会话。支持计划预检、项目绑定、按目标返工、恢复和独立任务并行。",
+  "version": "3.3.0",
+  "description": "用 Codex 协调 DeepSeek Harness 和 Antigravity 桌面会话。支持目标预检、历史查询、文字修订、独立任务并行和验收报告。",
   "skills": "./skills/",
   "keywords": [
     "antigravity",
@@ -10,9 +10,9 @@
     "三方协作"
   ],
   "interface": {
-    "displayName": "Tri-Agent 3.2.0 桌面协作",
+    "displayName": "Tri-Agent 3.3.0 桌面协作",
     "shortDescription": "DeepSeek 实现，Antigravity 复核，Codex 验收并派发下一轮修复。",
-    "longDescription": "Codex 在当前任务中制定可验证的目标，按顺序调度两个桌面智能体，独立验证并记录每轮问题与决定。可按流程编号恢复。两个桌面接收器需已就绪。",
+    "longDescription": "Codex 在当前任务中制定可验证的目标，按顺序调度两个桌面智能体，独立验证并记录每轮问题与决定。可按流程编号恢复。可查询未完成目标、检查双端安装和导出已验收报告。",
     "category": "Developer Tools",
     "capabilities": [
       "Read",

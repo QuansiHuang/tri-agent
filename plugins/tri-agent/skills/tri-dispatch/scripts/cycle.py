@@ -37,7 +37,10 @@ def save(state):
 
 
 def roots(state):
-    return {key: Path(row["cwd"]).resolve() for key, row in state["targets"].items()}
+    paths = {key: Path(row["cwd"]).resolve() for key, row in state["targets"].items()}
+    if "physical_roots" in state:
+        require({k: Path(v) for k, v in state["physical_roots"].items()} == paths, "项目目录指向已变化，请重新核对")
+    return paths
 
 
 def review_files(state):
@@ -58,8 +61,10 @@ def snapshot(state):
     return {n: auto.scoped_file(base, n)[1] for n in state["inputs"] + state["outputs"]}
 
 
-def available():
-    return [k for k in ROLES if not auto.health(k)["ready"]]
+def preflight(state):
+    require(review_files(state) == state["review_files"], "复核清单与原计划不匹配，未派发")
+    tasks = {key: build(state, key) for key in ROLES}
+    return auto.check_sequence(tasks, state["review_files"], state["ttl"])
 
 
 def create(spec, project, ttl):
@@ -88,7 +93,7 @@ def create(spec, project, ttl):
     if "max_rounds" in spec:
         limit = spec["max_rounds"]
         require(type(limit) is int and limit > 0, "max_rounds 必须为正整数")
-        state["max_rounds"] = limit
+        state["initial_max_rounds"] = state["max_rounds"] = limit
     require(len(brief(state)) <= 1150, "请压缩目标和验收条件，详细规格可放入 inputs")
     require(not (project and "targets" in spec), "项目绑定和手选会话只用一种")
     selected = desktop.bindings_for_queue(project) if project else spec.get("targets")
@@ -99,6 +104,7 @@ def create(spec, project, ttl):
         state["targets"][k] = {n: row[n] for n in ("title", "session", "cwd")}
     auto.scope({"dsh": state["targets"]["dsh"]}, {"dsh": state})
     require(len(set(map(Path, state["outputs"]))) == len(state["outputs"]), "重复的交付路径")
+    state["physical_roots"] = {k: str(v) for k, v in roots(state).items()}
     state["review_files"] = review_files(state)
     require(len(state["review_files"]) <= 15, "单轮最多审核 15 个不同文件")
     # Outputs need not exist yet. Count the exact JSON shape auto.scope will submit for AGY.
@@ -161,28 +167,63 @@ def check_project(state):
     )
 
 
+def previous_delivery(state, turn):
+    if state["outputs"] or "revision" not in turn:
+        return None
+    earlier = state["rounds"][: turn["round"] - 1]
+    return next((t for t in reversed(earlier) if "snapshot" in t), None)
+
+
+def check_delivery(state):
+    if snapshot(state) != state["rounds"][-1]["snapshot"]:
+        reason = "送审材料已变化，旧结论失效。核实原任务后恢复原件重审或明确返工"
+        state.update(phase="blocked", reason=reason)
+        save(state)
+        raise ValueError(reason)
+
+
 def publish(state, key):
     check_project(state)
     turn = state["rounds"][-1]
-    expected = state["baseline"] if key == "dsh" else turn["snapshot"]
-    require(snapshot(state) == expected, "派发前材料已变化，请重新核对，未发送")
-    if key == "agy":
+    if key == "dsh":
+        require(snapshot(state) == state["baseline"], "派发前材料已变化，请重新核对，未发送")
+    else:
+        check_delivery(state)
         require(review_files(state) == state["review_files"], "复核清单与原计划不匹配，未派发")
+        verify_evidence(state, ("dsh",))
     spec = build(state, key)
+    previous = previous_delivery(state, turn) if key == "dsh" else None
+    attachments = {}
+    if previous:
+        # A failed delivery may separate this revision from the last complete text.
+        source = dict(state, rounds=state["rounds"][: previous["round"]])
+        verify_evidence(source, ("dsh",))
+        attachments["previous_text"] = previous["dsh_answer"]
 
     def remember(job_id):
         # Persist the id before the queue becomes visible. Interrupted sends are never retried blindly.
+        if previous:
+            turn["previous_job"] = previous["dsh_job"]
         turn[key + "_job"] = job_id
         turn[key + "_prompt"] = spec["task"]
         state["phase"] = "waiting_" + key
         save(state)
 
+    expected = state["baseline"] if key == "dsh" else turn["snapshot"]
+    base = roots(state)["dsh"]
     result = auto.submit(
-        SimpleNamespace(ttl=state["ttl"], project=state.get("project"), check=False),
+        SimpleNamespace(
+            ttl=state["ttl"],
+            project=state.get("project"),
+            check=False,
+            expected_roots={key: roots(state)[key]},
+            expected_materials={base / name: d for name, d in expected.items()},
+        ),
         tasks={key: spec},
         before_publish=remember,
         cycle={"id": state["id"], "round": turn["round"], "role": key},
         review_text=turn["dsh_answer"] if key == "agy" and not state["outputs"] else None,
+        **attachments,
     )
     require(result.get("published"), "桌面接收器离线，未派发")
 
@@ -255,20 +296,84 @@ def job_worker(state, key, job, *, recovering=False):
     return item
 
 
-def verify_evidence(state):
+def check_attachment(item, name, answer):
+    folder = Path(item["folder"])
+    handoff.normal(folder.parent)
+    handoff.normal(folder)
+    path = handoff.normal(folder / name)
+    expected = answer.encode("utf-8")
+    require(
+        0 < len(expected) <= 8192 and path.stat().st_nlink == 1,
+        "文本附件无效，需核对交接材料",
+    )
+    with path.open("rb") as stream:
+        require(stream.read(len(expected) + 1) == expected, "文本附件已变化，需重新核对")
+
+
+def check_previous(state, turn, item):
+    if "previous_job" in turn:
+        previous = previous_delivery(state, turn)
+        require(previous and previous["dsh_job"] == turn["previous_job"], "上版文本来源不匹配")
+        check_attachment(item, "previous.txt", previous["dsh_answer"])
+
+
+def verify_manifest(state, key, job, item):
     turn = state["rounds"][-1]
-    for key in ROLES:
+    original = next(t for t in state["rounds"] if t.get(key + "_job") == job["id"])
+    if key == "dsh":
+        check_previous(state, original, item)
+    expected = build(state, key, original)
+    outputs = expected["outputs"]
+    scope = item.get("scope")
+    # Re-review replaces the working baseline, but the original delivery stays immutable.
+    require(
+        isinstance(scope, dict)
+        and scope.get("inputs") == expected["inputs"]
+        and isinstance(scope.get("outputs"), dict)
+        and set(scope["outputs"]) == set(outputs)
+        and (original is not turn or scope_matches(state, key, item)),
+        "实现或复核范围与原派发不符",
+    )
+    snapshot = turn["snapshot"]
+    require(
+        item.get("artifacts") == {name: snapshot[name] for name in outputs}
+        and all(snapshot[name] and snapshot[name] != scope["outputs"][name] for name in outputs),
+        "交付清单与复核快照不符",
+    )
+    if "managed" in job or "readonly" in item or "job_binding" in state:
+        base = roots(state)
+        digests = {base["dsh"] / name: value for name, value in snapshot.items()}
+        readonly = {
+            name: digests[base[key] / name] for name in expected["inputs"] if name not in outputs
+        }
+        require(item.get("readonly") == readonly, "只读清单与复核快照不符")
+
+
+def verify_evidence(state, roles=ROLES):
+    turn = state["rounds"][-1]
+    for key in roles:
         ident = turn[key + "_job"]
         with sessions.hold("status/" + ident):
             job = auto.read(auto.OUT / (ident + ".json"))
             item = job_worker(state, key, job)
             require(
-                job.get("ok") is True
+                job.get("published") is True
+                and job.get("ok") is True
                 and item.get("delivery") == "accepted"
                 and item.get("status") == "received"
                 and item.get("answer") == turn.get(key + "_answer"),
                 "实现或复核答复与任务记录不一致，不能验收",
             )
+            receipt = auto._receipt(job, key, item)
+            require(
+                receipt
+                and receipt["status"] == "accepted"
+                and receipt["started"] == item.get("started"),
+                "接收器原始回执缺失或与记录不符，无法确认交付",
+            )
+            verify_manifest(state, key, job, item)
+            if key == "agy" and not state["outputs"]:
+                check_attachment(item, "submission.txt", turn["dsh_answer"])
 
 
 def poll(state, key):
@@ -319,6 +424,7 @@ def collect_reply(state, key):
     turn[key + "_answer"] = item["answer"]
     current = snapshot(state)
     if key == "dsh":
+        check_previous(state, turn, item)
         permitted = set(turn.get("write", state["outputs"]))
         if any(current[n] != v for n, v in state["baseline"].items() if n not in permitted):
             state.update(phase="blocked", reason="只读材料被改动，需由 Codex 核查")
@@ -329,13 +435,11 @@ def collect_reply(state, key):
         else:
             turn["snapshot"] = current
             state["phase"] = "review"
-    elif not state["outputs"] and handoff.normal(
-        Path(item["folder"]) / "submission.txt"
-    ).read_bytes() != turn["dsh_answer"].encode("utf-8"):
-        state.update(phase="blocked", reason="待审文本已变化，需重新复核")
     elif turn["snapshot"] != current:
         state.update(phase="blocked", reason="复核期间验收材料发生变化，不能沿用该结论")
     else:
+        if not state["outputs"]:
+            check_attachment(item, "submission.txt", turn["dsh_answer"])
         state["phase"] = "judge"
     save(state)
     return True
@@ -388,8 +492,8 @@ def validate_decision(state, turn, decision):
 def decide(state, decision):
     turn = state["rounds"][-1]
     require(state["phase"] == "judge", "必须先完成本轮独立复核")
-    require(snapshot(state) == turn["snapshot"], "审核后文件已变化，旧结论不能验收")
     action = validate_decision(state, turn, decision)
+    check_delivery(state)
     verify_evidence(state)
     if action == "accept":
         state["phase"] = "accepted"
@@ -401,7 +505,10 @@ def decide(state, decision):
         for issue in issues:
             line(issue)
         prompt = revision_prompt(state, decision)
-        outputs = decision.get("write", state["outputs"])
+        outputs = decision.get("write", turn.get("write", state["outputs"]))
+        # Persist a narrowed default explicitly. Earlier decisions omitted write to mean all.
+        if "write" not in decision and outputs != state["outputs"]:
+            decision = dict(decision, write=outputs.copy())
         require(
             isinstance(outputs, list)
             and all(isinstance(n, str) and n in state["outputs"] for n in outputs)
@@ -419,53 +526,65 @@ def decide(state, decision):
     save(state)
 
 
-def recover(state, record):
-    # Never accept, repeat a delivery, or change the original scope from a recovery record.
-    last = state["rounds"][-1]
-    require(state["phase"] in ("blocked", "paused"), "只有明确中断的流程才可恢复")
-    check_project(state)
+def recovery_scope(state, last, record, extending):
     fields = {"job", "verified_idle", "evidence", "action"}
-    if budget_spent(state):
+    if extending:
         fields.update({"max_rounds", "budget_evidence"})
     check_fields(record, fields)
-    if budget_spent(state):
-        require(
-            type(record.get("max_rounds")) is int and record["max_rounds"] > state["max_rounds"],
-            "原轮次额度已用完，需用户明确授权新的 max_rounds",
-        )
-        line(record.get("budget_evidence"), 2000)
     require(
         record.get("job") and record["job"] == last.get("agy_job", last.get("dsh_job")), "请先核对中断的实际任务号"
     )
     require(record.get("verified_idle") is True, "必须先核实原任务已经结束")
     line(record.get("evidence"), 2000)
-    new = snapshot(state)
     allowed = last.get("write", state["outputs"])
-    baseline = state["baseline"]
     if last.get("codex", {}).get("action") == "revise":
         # The proposed revision was saved but not dispatched at the budget limit.
         allowed = last["codex"].get("write", state["outputs"])
+    require(record.get("action") in ("review", "revise"), "恢复只能重新审核或返工")
+    write = record.get("write", allowed)
+    require(
+        isinstance(write, list)
+        and (write or not state["outputs"])
+        and all(isinstance(x, str) and x in allowed for x in write)
+        and len(write) == len(set(write)),
+        "请核实返工范围",
+    )
+    return allowed, write
+
+
+def extension_limit(record, previous):
+    require(
+        type(record.get("max_rounds")) is int and record["max_rounds"] > previous,
+        "原轮次额度已用完，需用户明确授权新的 max_rounds",
+    )
+    line(record.get("budget_evidence"), 2000)
+    return record["max_rounds"]
+
+
+def recover(state, record):
+    # Never accept, repeat a delivery, or change the original scope from a recovery record.
+    last = state["rounds"][-1]
+    require(state["phase"] in ("blocked", "paused"), "只有明确中断的流程才可恢复")
+    check_project(state)
+    allowed, write = recovery_scope(state, last, record, budget_spent(state))
+    if budget_spent(state):
+        extension_limit(record, state["max_rounds"])
+    new = snapshot(state)
+    baseline = state["baseline"]
+    if last.get("codex", {}).get("action") == "revise":
         baseline = last["snapshot"]
     require(all(new[k] == v for k, v in baseline.items() if k not in allowed), "本轮只读材料已变化，请核实或恢复原文件后重试")
     turn = {"round": last["round"] + 1}
     if record.get("action") == "review":
         require(last.get("snapshot") == new, "原交付与当前材料不一致，请恢复原件或明确返工")
         require("dsh_answer" in last and all(new.get(k) for k in state["outputs"]), "缺少可审核的交付物")
+        verify_evidence(state, ("dsh",))
         turn.update(
             dsh_answer=last["dsh_answer"], dsh_job=last["dsh_job"], snapshot=new, write=allowed.copy()
         )
         phase = "review"
     else:
-        require(record.get("action") == "revise", "恢复只能重新审核或返工")
-        write = record.get("write", allowed)
-        require(
-            isinstance(write, list)
-            and (write or not state["outputs"])
-            and all(x in allowed for x in write)
-            and len(write) == len(set(write))
-            and all(new[x] or x in write for x in state["outputs"]),
-            "请核实返工范围和缺失文件",
-        )
+        require(all(new[x] or x in write for x in state["outputs"]), "请核实返工范围和缺失文件")
         turn.update(revision=revision_prompt(state, record), write=write.copy())
         phase = "implement"
     with sessions.hold("desktop-queue"), sessions.hold("status/" + record["job"]):
@@ -473,7 +592,13 @@ def recover(state, record):
         job = auto.read(path)
         key = "agy" if "agy_job" in last else "dsh"
         item = job_worker(state, key, job, recovering=True)
-        require(scope_matches(state, key, item), "请先核查不匹配的任务文件清单")
+        if key == "dsh" and "snapshot" in last:
+            # A re-review can stop before receiving a new AGY id. The implementation
+            # belongs to the earlier delivery and predates the current baseline.
+            require(job.get("ok") is True, "请核实原交付任务")
+            verify_manifest(state, key, job, item)
+        else:
+            require(scope_matches(state, key, item), "请先核查不匹配的任务文件清单")
         if not job["ok"]:
             (auto.ROOT / "pending" / (record["job"] + ".json")).unlink(missing_ok=True)
             job["verified_closed"] = state["id"]
@@ -487,6 +612,39 @@ def recover(state, record):
     state["baseline"] = new
     state["rounds"].append(turn)
     save(state)
+
+
+def validate_budget(state, turns):
+    # Older plans only retained the initial limit at the first extension.
+    limit = state.get("initial_max_rounds")
+    if "initial_max_rounds" not in state:
+        limit = next(
+            (t["previous_max_rounds"] for t in turns if "previous_max_rounds" in t),
+            state.get("max_rounds"),
+        )
+    if limit is None:
+        require(
+            "max_rounds" not in state
+            and "initial_max_rounds" not in state
+            and all("previous_max_rounds" not in t for t in turns),
+            "轮次额度无效",
+        )
+        return
+    require(type(limit) is int and limit > 0, "初始轮次额度无效")
+    for turn in turns:
+        index = turn["round"]
+        require(index <= limit, "流程超过当时授权的轮次")
+        if "previous_max_rounds" in turn:
+            old = turn["previous_max_rounds"]
+            require(
+                type(old) is int and old == limit == index and "recovery" in turn,
+                "续额与原轮次额度不匹配",
+            )
+            limit = extension_limit(turn["recovery"], old)
+    require(
+        type(state.get("max_rounds")) is int and state["max_rounds"] == limit,
+        "轮次额度与授权记录不匹配",
+    )
 
 
 def validate_history(state, uid):
@@ -510,8 +668,6 @@ def validate_history(state, uid):
         "流程状态无效",
     )
     require(type(state["ttl"]) is int and 30 <= state["ttl"] <= 900, "原任务时限无效")
-    if "max_rounds" in state:
-        require(type(state["max_rounds"]) is int and state["max_rounds"] >= len(turns), "轮次额度不匹配")
     require(isinstance(state["criteria"], list) and state["criteria"], "缺少验收标准")
     materials = set(state["inputs"] + state["outputs"])
     require(set(state["baseline"]) == materials, "基线与材料清单不匹配")
@@ -530,25 +686,38 @@ def validate_history(state, uid):
             and (write or not state["outputs"]),
             "轮次写入范围无效",
         )
-        reuse = previous and previous.get("recovery", {}).get("action") == "review"
-        if previous and not reuse:
-            authority = previous.get("recovery", previous.get("codex"))
-            default = state["outputs"]
+        reuse = False
+        if previous:
             if "recovery" in previous:
-                default = previous.get("write", default)
-                if previous.get("codex", {}).get("action") == "revise":
-                    default = previous["codex"].get("write", state["outputs"])
+                authority = previous["recovery"]
+                _, expected = recovery_scope(
+                    state, previous, authority, "previous_max_rounds" in previous
+                )
+                reuse = authority["action"] == "review"
+            else:
+                authority = previous["codex"]
+                expected = authority.get("write", state["outputs"])
+            require(expected == write, "本轮写入范围与上轮决定或恢复记录不匹配")
+            if reuse:
+                require(
+                    turn.get("dsh_job") == previous["dsh_job"]
+                    and turn.get("dsh_answer") == previous["dsh_answer"]
+                    and turn.get("snapshot") == previous["snapshot"]
+                    and "dsh_prompt" not in turn
+                    and "revision" not in turn,
+                    "重新复核未沿用原交付",
+                )
+            else:
+                require(
+                    authority.get("action") == "revise"
+                    and line(authority.get("prompt")) == turn.get("revision"),
+                    "返工指令与上轮决定不匹配",
+                )
+        if "previous_job" in turn:
+            source = previous_delivery(state, turn)
             require(
-                authority.get("action") == "revise"
-                and line(authority["prompt"]) == turn.get("revision")
-                and authority.get("write", default) == write,
-                "返工范围或指令与上轮决定不匹配",
-            )
-        if reuse:
-            require(
-                turn.get("dsh_job") == previous["dsh_job"]
-                and turn.get("dsh_answer") == previous["dsh_answer"],
-                "重新复核未沿用原交付",
+                source and turn["previous_job"] == source["dsh_job"] and "dsh_job" in turn,
+                "上版文本来源不匹配",
             )
         for key in ROLES:
             if key + "_job" not in turn:
@@ -574,6 +743,7 @@ def validate_history(state, uid):
                 "recovery" in turn or turn.get("codex", {}).get("action") == "revise", "历史轮次缺少返工或恢复依据"
             )
         previous = turn
+    validate_budget(state, turns)
     require(
         ("codex" in turn) == (phase in ("paused", "accepted")) and "recovery" not in turn, "当前轮次与决定不匹配"
     )
@@ -592,11 +762,11 @@ def advance(state, wait):
     while True:
         phase = state["phase"]
         if phase in ("implement", "review"):
-            offline = (
-                available()
-                if phase == "implement"
-                else (["agy"] if not auto.health("agy")["ready"] else [])
-            )
+            if phase == "implement":
+                links = preflight(state)["receivers"]
+                offline = [k for k in ROLES if not links[k]["ready"]]
+            else:
+                offline = ["agy"] if not auto.health("agy")["ready"] else []
             if offline:
                 return "接收器未就绪：" + ", ".join(offline) + "。未派发本阶段，请就绪后恢复。"
             publish(state, "dsh" if phase == "implement" else "agy")
@@ -651,8 +821,7 @@ def main():
     if args.start or args.check:
         state = create(desktop.read(args.start or args.check), args.project, args.ttl)
         if args.check:
-            tasks = {key: build(state, key) for key in ROLES}
-            result = auto.check_sequence(tasks, state["review_files"], args.ttl)
+            result = preflight(state)
             result.update(
                 inputs=state["inputs"],
                 outputs=state["outputs"],
@@ -679,7 +848,9 @@ def main():
         if args.recover:
             recover(state, desktop.read(args.recover))
         warning = None if args.show else advance(state, args.wait)
-        result = {k: v for k, v in state.items() if k not in ("rounds", "baseline")}
+        result = {
+            k: v for k, v in state.items() if k not in ("rounds", "baseline", "initial_max_rounds")
+        }
         result.update(current=state["rounds"][-1], record=str(BASE / (uid + ".json")))
         if state["phase"] == "accepted":
             warning = check_accepted_materials(state, result)

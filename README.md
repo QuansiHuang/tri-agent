@@ -1,6 +1,6 @@
 ![Tri-Agent 桌面协作，三个相连的按键代表调度、实现与复核](docs/images/tri-agent.webp)
 
-[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
+[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.2.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.2.0)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
 
 **Tri-Agent 让 Codex 在 Windows 上协调两个已有的桌面对话。** 你给出目标和验收条件，DeepSeek Harness 动手实现，Antigravity 独立复核，Codex 复测后决定通过、返工或暂停。
 
@@ -26,6 +26,17 @@
 ```
 
 持续验收需要保持 Codex 主会话运行。中断后可以按流程编号恢复。
+
+## 从 3.1.2 升级
+
+先让正在进行的任务结束，记下流程编号，备份原有插件目录和两个桌面接收器。保留本地队列和各项目里的 `.tri-agent/`。这些目录包含恢复所需的记录，请勿随插件一同上传。
+
+1. 将完整源码解压到独立目录。按下方说明更新 Codex 插件市场和插件。保留原有的全局技能或市场名称时，请核对它实际指向的目录。
+2. 更新 Antigravity 的 `sidecar.mjs` 和 `receiver.mjs`，保留自己在 `sidecar.json` 设置的 Node 路径。在 DeepSeek Harness 中更新已登记的插件目录，保留原有授权。不要同时运行新旧两个副本。
+3. 在两个应用下次正常启动后执行[健康检查](#4-检查和试用)。两个接收器都应报告 `ready: true` 和 `receiver_version: "3.2.0"`。旧接收器的版本可能显示为 `null`。
+4. 对已有流程先查询原编号。旧任务缺少必要的历史证据时，请核对会话、交付文件和原任务，避免重复投递。需要回退时，先停止新派发并核对在途任务，再恢复对应备份。
+
+[查看版本说明](CHANGELOG.md)　·　[直接使用独立插件包](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.2.0/tri-agent-desktop-3.2.0.zip)
 
 ## 安装
 
@@ -77,13 +88,23 @@ python -I -B -X utf8 "$scripts\autodispatch.py" --health
 
 当两个接收器都返回 `ready: true`，在 Codex 新对话中试用上面的例子。也可以给 Codex 看标出目标的截图，要求先核对标题、目录和会话 ID。标题重名时应先消除歧义。可以指定「只检查，不发送」。
 
+### 5. 只检查，不派发
+
+可以直接告诉 Codex “用 Tri-Agent 检查这两个原对话能否接单，确认文件范围，不发送任务”。Codex 可按[计划格式](plugins/tri-agent/skills/tri-dispatch/SKILL.md)准备 `plan.json`，然后运行以下命令。
+
+```powershell
+python -I -B -X utf8 "$scripts\cycle.py" --check .\plan.json
+```
+
+结果中 `published: false` 表示没有派发。预检会核对指定会话、双方接收器、材料清单和正在运行的任务，不创建流程。正式派发前还会重新核对。用户要求限制轮数时，在计划加入 `"max_rounds": 5`。首轮和每次重新复核都占一轮，达到上限仍可验收，未通过时暂停，获授权后可以续加轮次。
+
 ## 数据、权限和限制
 
 - 本地队列位于 `%LOCALAPPDATA%\tri-agent`。每个工作区的 `.tri-agent/` 会保存任务、回复和标记。**请在每个目标仓库的 .gitignore 中添加 .tri-agent/**。不要公开历史查询结果、真实会话 ID、任务目录或诊断日志。
 - 任务和获准读取的材料会交给对应模型服务，使用各自账号的额度。不要传递凭据、受限数据或未经批准的项目。当前 Windows 用户下能写入队列的程序也可能发出请求，只在可信环境下使用。
 - 文件范围和复核角色依赖宿主权限、提示和结果校验，不提供操作系统级隔离。建议使用单独的测试目录、版本控制及可恢复的副本。回复正文上限为 8 KiB，长文请写入声明的交付文件。
-- 接收器回执只说明收件情况。遇到超时请先核对原会话和文件，再决定是否重发。桌面应用或 Windows 自身仍可能显示提示或激活窗口。
-- 可选焦点诊断脚本使用 `TRI_AGENT_DSH_EXE` 指定非默认安装的 DeepSeek Harness 可执行文件绝对路径。不会读取剪贴板内容。该脚本不参与派发。
+- 接收器回执只说明收件情况。超时不会自动释放任务。请先核对原会话、文件和任务号。目标流程用原编号恢复，单独派发的异常任务可按 [SKILL.md](plugins/tri-agent/skills/tri-dispatch/SKILL.md) 的说明确认结束。桌面应用或 Windows 自身仍可能显示提示或激活窗口。
+- 可选焦点诊断脚本使用 `TRI_AGENT_DSH_EXE` 指定非默认安装的 DeepSeek Harness 可执行文件绝对路径。也可以在 `%LOCALAPPDATA%\tri-agent\focus\dsh-path.txt` 单独保存一行路径。环境变量优先。诊断不读取剪贴板内容，也不参与派发。
 - 停用时，在两个应用中关闭对应接收器，再按需移除 Codex 插件。更新仓库后也请检查两端实际加载的接收器版本。
 
 ## 离线测试
@@ -91,8 +112,9 @@ python -I -B -X utf8 "$scripts\autodispatch.py" --health
 在 Windows 的仓库根目录运行。测试使用临时目录和模拟接收器，不调用模型。会话格式与宿主接口可能随版本变化，首次使用请在独立的测试项目里复核结果。
 
 ```powershell
-python -I -B -X utf8 tests\test_cycle.py
-python -I -B -X utf8 tests\test_receivers.py
+python -I -B -X utf8 tests\run_all.py
+# 可选长测，连续 50 次实现，另含一次恢复复核
+python -I -B -X utf8 tests\run_all.py --rounds 50
 ```
 
 详见 [工作流与恢复说明](plugins/tri-agent/skills/tri-dispatch/SKILL.md)。本项目为独立社区工具，与相关产品厂商没有隶属关系。

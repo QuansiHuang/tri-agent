@@ -1,5 +1,6 @@
 """Local session metadata and project bindings. Never read transcript files."""
 import datetime as dt
+import errno
 import hashlib
 import json
 import msvcrt
@@ -18,15 +19,27 @@ UID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 
 
 def valid_id(key, value):
-    return isinstance(value, str) and bool(re.fullmatch(("session-" if key == "dsh" else "") + UID, value))
+    return isinstance(value, str) and bool(
+        re.fullmatch(("session-" if key == "dsh" else "") + UID, value)
+    )
 
 
 def local_date(text):
     if isinstance(text, (float, int)):
         value = dt.datetime.fromtimestamp(text / 1000, dt.timezone.utc)
     else:
-        value = dt.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00")))
-    return value.astimezone().isoformat(timespec="seconds")
+        # Python 3.9 only accepts three or six digits for fractional seconds.
+        iso = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), text.replace("Z", "+00:00"))
+        value = dt.datetime.fromisoformat(iso)
+    return value.astimezone().isoformat()
+
+
+def _index_text(raw):
+    # Keep malformed TEXT distinguishable from a real title without aborting the cursor.
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
 
 
 def agy_index(sid=None, desktop=True):
@@ -41,24 +54,42 @@ def agy_index(sid=None, desktop=True):
         sql += " AND conversation_id=?"
         args = (sid,)
     try:
-        with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=3)) as conn:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+            conn.text_factory = _index_text
             for uid, title, date, uris, status, busy in conn.execute(sql, args):
-                if not valid_id("agy", uid):
+                if not valid_id("agy", uid) or (title is not None and not isinstance(title, str)):
                     continue
                 try:
-                    links = [urlsplit(u) for u in json.loads(uris or "[]")]
-                    roots = [str(Path(url2pathname(re.sub(r"^/([a-zA-Z])%3[aA]",r"/\1:",u.path)))) for u in links if u.scheme=="file" and not u.netloc]
+                    workspaces = json.loads(uris or "[]")
+                    if not isinstance(workspaces, list) or not all(
+                        isinstance(u, str) for u in workspaces
+                    ):
+                        continue
+                    links = [urlsplit(u) for u in workspaces]
+                    roots = [
+                        str(Path(url2pathname(re.sub(r"^/([a-zA-Z])%3[aA]", r"/\1:", u.path))))
+                        for u in links
+                        if u.scheme == "file" and not (u.netloc or u.query or u.fragment)
+                    ]
                     stamp = local_date(date)
-                except (ValueError, TypeError, AttributeError):
+                except (ValueError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
                     continue
                 why = ""
-                if busy or status not in ("CASCADE_RUN_STATUS_IDLE", "IDLE"):
-                    why = "会话尚未空闲"
-                elif len(roots) != 1 or len(links) != 1:
+                if len(roots) != 1 or len(links) != 1:
                     why = "需要唯一的本地工作目录"
-                yield dict(session=uid, title=title or "", cwd=roots[0] if len(roots)==1 else "",
-                           updated=stamp, source="app", blocked=why,
-                           desktop_busy=bool(desktop and (busy or status not in ("CASCADE_RUN_STATUS_IDLE", "IDLE"))))
+                elif busy or status not in ("CASCADE_RUN_STATUS_IDLE", "IDLE"):
+                    why = "会话尚未空闲"
+                yield dict(
+                    session=uid,
+                    title=title or "",
+                    cwd=roots[0] if len(roots) == 1 else "",
+                    updated=stamp,
+                    source="app",
+                    blocked=why,
+                    desktop_busy=bool(
+                        desktop and (busy or status not in ("CASCADE_RUN_STATUS_IDLE", "IDLE"))
+                    ),
+                )
     except sqlite3.Error as exc:
         raise ValueError(f"Antigravity 本地索引不可用 {exc}") from None
 
@@ -75,12 +106,14 @@ def dsh_index(sid=None):
         if not valid_id("dsh", uid) or not path.is_dir():
             continue
         try:
-            data = json.loads((index / (uid+".json")).read_bytes())["record"]
+            data = json.loads((index / (uid + ".json")).read_bytes())["record"]
             rows, ident = data["rows"], data["identity"]
-            if any(ident.get(k,uid)!=uid for k in ("sessionId","session_id")):
+            if any(ident.get(k, uid) != uid for k in ("sessionId", "session_id")):
                 continue
+
             def value(k):
                 return rows.get(k, {}).get("val")
+
             if value("subagent"):
                 continue
             info = value("sessionListMetadata") or {}
@@ -89,15 +122,24 @@ def dsh_index(sid=None):
             cwd = ident.get("cwd") or ""
             date = local_date(info.get("lastPromptAt") or ident["createdAt"])
             title = value("title")
+            current = value("workingDirectory")
             why = ""
             if not isinstance(cwd, str) or not Path(cwd).is_absolute():
                 cwd, why = "", "没有已记录的本地目录"
-            elif value("workingDirectory") and value("workingDirectory") != cwd:
+            elif current not in (None, "") and (
+                not isinstance(current, str) or Path(current) != Path(cwd)
+            ):
                 why = "当前目录与会话原始目录不一致"
             elif (value("turnBoundary") or {}).get("openTurnStartSeq") is not None:
                 why = "会话尚未空闲"
-            yield dict(session=uid, title=title if isinstance(title, str) else "",
-                       cwd=cwd, updated=date, source="dsh", blocked=why)
+            yield dict(
+                session=uid,
+                title=title if isinstance(title, str) else "",
+                cwd=cwd,
+                updated=date,
+                source="dsh",
+                blocked=why,
+            )
         except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
             print(f"索引不完整，跳过 {uid}", file=sys.stderr)
 
@@ -107,32 +149,49 @@ def history(args):
         rows = list(agy_index(desktop=True))
     else:
         rows = list(dsh_index())
+
     def match(row):
-        return ((not args.title or args.title.casefold() in row["title"].casefold()) and
-                (not args.cwd or (row["cwd"] and Path(row["cwd"]) == args.cwd)) and
-                (not args.id or row["session"].startswith(args.id)))
-    rows = sorted((r for r in rows if match(r)),key=lambda r:r["updated"],reverse=True)
-    return {"total":len(rows), "matches":rows[:args.limit]}
+        return (
+            (not args.title or args.title.casefold() in row["title"].casefold())
+            and (not args.cwd or (row["cwd"] and Path(row["cwd"]) == args.cwd))
+            and (not args.id or row["session"].startswith(args.id))
+        )
+
+    rows = sorted(
+        (r for r in rows if match(r)),
+        key=lambda r: dt.datetime.fromisoformat(r["updated"]),
+        reverse=True,
+    )
+    return {"total": len(rows), "matches": rows[: args.limit]}
 
 
 def project_file(name):
-    if not isinstance(name, str) or not name.strip() or len(name)>160 or name.strip()!=name:
+    if not isinstance(name, str) or not name.strip() or len(name) > 160 or name.strip() != name:
         raise ValueError("请提供非空且不含首尾空白的项目名")
-    return STATE / "projects" / (hashlib.sha256(name.encode()).hexdigest()+".json")
+    return STATE / "projects" / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+
+
+class LockBusy(ValueError):
+    """Transient contention. Never interpret this as invalid workflow evidence."""
 
 
 @contextmanager
 def hold(tag):
     folder = STATE / "locks"
-    folder.mkdir(parents=True,exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     with (folder / hashlib.sha256(tag.encode()).hexdigest()).open("a+b") as f:
         f.seek(0)
         try:
-            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-        except OSError:
-            raise ValueError("另一个 Tri-Agent 任务正在使用该项目或会话") from None
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if (
+                exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+                and getattr(exc, "winerror", None) != 33
+            ):
+                raise
+            raise LockBusy("另一个 Tri-Agent 任务正在使用该项目或会话") from None
         try:
             yield
         finally:
             f.seek(0)
-            msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)

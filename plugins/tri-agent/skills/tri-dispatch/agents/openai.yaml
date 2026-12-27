@@ -1,4 +1,4 @@
 interface:
-  display_name: "Tri-Agent 3.1.2 交付与复核"
+  display_name: "Tri-Agent 3.2.0 交付与复核"
   short_description: "DeepSeek 实现，Antigravity 复核，Codex 逐条验收并派发修复任务"
   default_prompt: "用 $tri-agent:tri-dispatch 按目标派发实现和复核任务，核对每一项，未达标就继续修复。"

@@ -1,12 +1,20 @@
 ![Tri-Agent desktop orchestration. Three connected keys represent dispatch, implementation and review.](docs/images/tri-agent.webp)
 
-[简体中文](README.md)　·　[Setup](#setup)　·　[Release v3.1.2](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.1.2)　·　[Offline checks](#offline-checks)　·　[MIT](LICENSE)
+[简体中文](README.md)　·　[Setup](#setup)　·　[Release v3.2.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.2.0)　·　[Offline checks](#offline-checks)　·　[MIT](LICENSE)
 
 **Tri-Agent lets Codex coordinate two existing desktop conversations on Windows.** You set the goal and acceptance criteria. DeepSeek Harness implements the change, Antigravity reviews it, and Codex independently retests it before accepting, requesting a revision or pausing.
 
 ![Codex uses two local receivers to send work to DeepSeek Harness and ask Antigravity for a read-only review. Both report back to Codex.](docs/images/architecture-en.png)
 
 The apps use their own signed-in accounts and keep replies in the selected conversations. Dispatch uses a local queue without simulated mouse or keyboard input. [Try a small task](#try-a-small-task) after setup.
+
+## Upgrading from 3.1.2
+
+Wait for current work to finish and keep the original cycle IDs. Back up the Codex plugin and both receiver directories. Keep local queues and `.tri-agent/` folders private and in place.
+
+Update all three components. Preserve your custom Node.js path in `sidecar.json` and the existing DeepSeek registration. After the desktop apps next start, both heartbeats should show `ready: true` and `receiver_version: "3.2.0"`. Older receivers may report a null version. Revisit a saved cycle by ID before sending another request. To roll back, settle pending work and restore all three backups together.
+
+[Release notes](CHANGELOG.md) · [Standalone plugin ZIP](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.2.0/tri-agent-desktop-3.2.0.zip)
 
 ## Setup
 
@@ -51,6 +59,16 @@ if the checks pass, or pause and explain any blocker.
 
 Codex must stay active to judge each round. Use the saved cycle ID to resume. Independent tasks can run in parallel with disjoint write scopes. Check original conversations before retrying an uncertain delivery.
 
+## Preview a goal
+
+Ask Codex to check the conversations and file permissions without sending a task. With a [goal plan](plugins/tri-agent/skills/tri-dispatch/SKILL.md), run this in PowerShell.
+
+```powershell
+python -I -B -X utf8 "$scripts\cycle.py" --check .\plan.json
+```
+
+A preview reports `published: false`, checks both receivers, current work, and file scopes, and creates no cycle. The optional `max_rounds` field limits the number of rounds, counting the first round and each review-only recovery. When the limit is reached, Codex can accept passing work or pause for an explicit budget extension.
+
 ## Privacy and limits
 
 Add `.tri-agent/` to **each target project's** ignore file. Tasks, local paths, conversation identifiers and replies may appear there and under `%LOCALAPPDATA%\tri-agent`. The receivers do not require sharing your credentials. Requests use your existing model services and may consume quota. Keep other processes that can write the local queue trusted. File lists, prompts and output checks do not create an OS sandbox. Keep secrets and unapproved content out of tasks. Put long results in declared files and keep the receipt below 8 KiB. To stop receiving tasks, disable both host integrations.
@@ -58,8 +76,9 @@ Add `.tri-agent/` to **each target project's** ignore file. Tasks, local paths, 
 ## Offline checks
 
 ```powershell
-python -I -B -X utf8 tests\test_cycle.py
-python -I -B -X utf8 tests\test_receivers.py
+python -I -B -X utf8 tests\run_all.py
+# Optional stress run with 50 implementations and one extra recovery review
+python -I -B -X utf8 tests\run_all.py --rounds 50
 ```
 
 The tests use temporary state and simulated hosts. They do not send model requests. This independent community project is unaffiliated with the product vendors.
